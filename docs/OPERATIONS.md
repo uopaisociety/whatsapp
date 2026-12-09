@@ -48,7 +48,7 @@ After confirming readiness, run the website’s Pages workflow. Use the [permane
 
 The direct website flow sends an application/json Accept header on the existing form-encoded POST. A valid challenge returns the current WhatsApp URL only to the configured website origin, with caching disabled. Older forms still receive a 303 redirect. Never log the response body.
 
-Signed stats contain daily totals and source buckets for redirect, rejected and unavailable. Example buckets include redirect:instagram and redirect:linktree. Use either total rows or source rows to avoid double counting. Only instagram, linktree, inbox, website, upsu, qr and luma are recognised. Missing or unknown values become direct. Values describe verification outcomes and handoffs, not confirmed membership. Blocked scripts, challenge abandonments and rate-limited visits do not count as successful handoffs.
+Signed stats contain daily totals and source buckets for redirect, rejected and unavailable. Example buckets include redirect:instagram and redirect:linktree. Use either total rows or source rows to avoid double counting. Only instagram, linktree, inbox, welcome_email, website, upsu, qr and luma are recognised. Missing or unknown values become direct. Values describe verification outcomes and handoffs, not confirmed membership. Blocked scripts, challenge abandonments and rate-limited visits do not count as successful handoffs.
 
 ## University email fallback
 

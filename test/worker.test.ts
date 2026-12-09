@@ -162,6 +162,7 @@ it('returns a protected URL only to the website and attributes successful referr
     expect(await res.json()).toEqual({ url: 'https://chat.whatsapp.com/' + invite });
     await send(request('linktree'));
     await send(request('inbox'));
+    await send(request('welcome_email'));
     await send(request('private-input'));
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: false }));
     const blocked = await send(request('instagram'));
@@ -174,7 +175,8 @@ it('returns a protected URL only to the website and attributes successful referr
         'redirect:linktree': 1,
         'redirect:direct': 1,
         'redirect:inbox': 1,
-        redirect: 4,
+        'redirect:welcome_email': 1,
+        redirect: 5,
         'rejected:instagram': 1,
         rejected: 1,
     });

@@ -10,6 +10,7 @@ Use the [general join page](https://uopaisociety.github.io/join/) for both UPSU 
 | --- | --- |
 | Instagram highlight or bio | https://uopaisociety.github.io/join/whatsapp/?ref=instagram |
 | Inbox | https://uopaisociety.github.io/join/whatsapp/?ref=inbox |
+| Welcome email | https://uopaisociety.github.io/join/whatsapp/?ref=welcome_email |
 | Linktree WhatsApp button | https://uopaisociety.github.io/join/whatsapp/?ref=linktree |
 | UPSU listing | https://uopaisociety.github.io/join/whatsapp/?ref=upsu |
 | Luma event page | https://uopaisociety.github.io/join/whatsapp/?ref=luma |
