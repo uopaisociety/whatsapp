@@ -33,7 +33,7 @@ Record the old test link privately and keep a second test phone available to che
 
 Only after the live acceptance checks and committee approval, clear TEST_COMMUNITY_JID, set COMMUNITY_JID to the real parent and run inspect again. Set ENABLE_ROTATION to that exact production ID. Create /etc/aisociety-join/rotation.enabled as root and run `sudo systemctl enable --now aisociety-join`. Check logs with `journalctl -u aisociety-join` and check the health URL. Verify the current invite is appropriate to publish. A leaked initial invite should be reset with approval before rollout.
 
-After confirming readiness, run the website repository�s Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
+After confirming readiness, run the website’s Pages workflow. Use the [permanent links by channel](../README.md#links-to-share). Printed QR codes containing revoked WhatsApp invites cannot be redirected. Invite rotation affects the parent Community link only. The optional General moderation service can remove qualifying senders from the Community during their first 14 days.
 
 ## Recovery and monitoring
 

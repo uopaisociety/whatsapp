@@ -2,6 +2,21 @@
 
 A low-friction route into the University of Portsmouth AI Society WhatsApp Community. The permanent entry point is [GitHub Pages](https://uopaisociety.github.io/join/) in the [website repository](https://github.com/uopaisociety/uopaisociety.github.io). The page contains no WhatsApp invite.
 
+## Links to share
+
+Use the [general join page](https://uopaisociety.github.io/join/) for both UPSU membership and WhatsApp. The [projector display](https://uopaisociety.github.io/qr/) already points there. For WhatsApp alone, use the [protected join page](https://uopaisociety.github.io/join/whatsapp/) or the matching link below. These links survive daily invite resets.
+
+| Placement | Permanent WhatsApp link |
+| --- | --- |
+| Instagram highlight or bio | https://uopaisociety.github.io/join/whatsapp/?ref=instagram |
+| Linktree WhatsApp button | https://uopaisociety.github.io/join/whatsapp/?ref=linktree |
+| UPSU listing | https://uopaisociety.github.io/join/whatsapp/?ref=upsu |
+| Luma event page | https://uopaisociety.github.io/join/whatsapp/?ref=luma |
+| WhatsApp-only printed QR | https://uopaisociety.github.io/join/whatsapp/?ref=qr |
+| Society website button | https://uopaisociety.github.io/join/whatsapp/?ref=website |
+
+Source tags count handoffs to WhatsApp. They cannot confirm that someone joined. Never publish the rotating WhatsApp invite.
+
 ## How it works
 
 1. A static page renders a managed Turnstile challenge. The browser submits the token directly to the [Worker](https://uopaisociety-join.uopaisociety.workers.dev/health).
