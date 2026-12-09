@@ -1,7 +1,8 @@
+import { parseCampaigns } from './campaigns';
 import { openOutbox } from './outbox';
 import { makeWASocket, DisconnectReason, jidNormalizedUser, type WASocket } from 'baileys';
 import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import pino from 'pino';
@@ -67,6 +68,7 @@ async function run() {
     const general = process.env.SPAM_DELETE_GENERAL_JID;
     const remote = daemon && general && reviewConfig(process.env);
     const queue = remote ? openOutbox(resolve(dir, 'moderation.sqlite'), remote) : undefined;
+    const seeds = queue ? parseCampaigns(readFileSync(resolve(dir, 'campaigns.json'), 'utf8')) : [];
     if (queue) setInterval(() => void queue.drain(), 1000).unref();
     let force = false;
     if (daemon)
@@ -153,9 +155,13 @@ async function run() {
                 process.exit(0);
             }
             if (general && queue) {
-                sock.ev.on('messages.upsert', moderator(sock, jid, general, queue.review));
+                sock.ev.on(
+                    'messages.upsert',
+                    moderator(sock, jid, general, queue.review, undefined, undefined, seeds),
+                );
                 console.info(
-                    'General moderation enabled with local evidence queue and background Sheet sync.',
+                    'General moderation enabled: 14 days, private Sheet sync. Campaigns:',
+                    seeds.length,
                 );
             } else if (general)
                 console.warn('Moderation disabled: incomplete review configuration.');

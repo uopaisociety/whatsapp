@@ -1,6 +1,7 @@
 import { it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { type WASocket, type WAMessage, type BinaryNode } from 'baileys';
+import { type Print, fingerprint, parseCampaigns } from '../apps/rotator/campaigns';
 import { moderator, registered } from '../apps/rotator/moderation';
 const parent = '123@g.us',
     general = '456@g.us',
@@ -10,7 +11,7 @@ const path = 'chat.whatsapp.com/ExampleInvite123456789';
 const url = 'https://' + path;
 const hashes = new Set([createHash('sha256').update(path).digest('hex')]);
 const now = Math.floor(Date.now() / 1000);
-function fixture(age = 3600) {
+function fixture(age = 3600, seeds: Print[] = []) {
     const node = (
         tag: string,
         attrs: Record<string, string> = {},
@@ -42,6 +43,7 @@ function fixture(age = 3600) {
         review,
         hashes,
         now - 60,
+        seeds,
     );
     const message: WAMessage = {
         key: { id: 'message1', remoteJid: general, participant: sender, fromMe: false },
@@ -90,7 +92,7 @@ it('recognises own captions and phone number aliases', async () => {
     await f.run();
     expect(f.sendMessage).toHaveBeenCalledOnce();
 });
-it.each([72 * 3600, 72 * 3600 + 1, -300, NaN])(
+it.each([14 * 86400, 14 * 86400 + 1, -300, NaN])(
     'skips old or unknown Community joins (%s)',
     async (age) => {
         const f = fixture(age);
@@ -216,4 +218,73 @@ it('protects a newly promoted admin during the post-deletion recheck', async () 
     expect(f.review.update).toHaveBeenCalledWith(
         expect.objectContaining({ deletion: 'Deletion requested', removal: 'Skipped' }),
     );
+});
+const pitch =
+    'Our fictional sample campaign provides very specific writing services for students across many subjects including mathematics history science literature research and programming every single weekend. Contact our sample team today for a custom project.';
+const sample = [fingerprint(pitch)!];
+it('enforces exact registered text with a changed destination on day eleven', async () => {
+    const f = fixture(11 * 86400, sample);
+    f.message.message = {
+        conversation:
+            '**' +
+            pitch.toUpperCase().replace('WRITING', 'WRI\u200bTING') +
+            '** +44 7700 900123 https://example.org/changed',
+    };
+    await f.run();
+    expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(general, { delete: f.message.key });
+    expect(f.remove).toHaveBeenCalledExactlyOnceWith(parent, [sender], 'remove');
+    expect(f.review.record).toHaveBeenCalledWith(
+        expect.objectContaining({ age: 15840, url: 'Exact message fingerprint' }),
+    );
+});
+it('restricts similar text to spreadsheet review', async () => {
+    const f = fixture(11 * 86400, sample);
+    f.message.message = { conversation: 'Updated ' + pitch + ' https://example.org/new' };
+    await f.run();
+    expect(f.review.update).toHaveBeenCalledWith(
+        expect.objectContaining({ deletion: 'Review only', removal: 'Skipped' }),
+    );
+    expect(f.sendMessage).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+});
+it('never acts on ordinary links, short text or quoted campaign text', async () => {
+    const f = fixture(11 * 86400, sample);
+    for (const conversation of [
+        'https://example.org/new',
+        'Can anyone help with writing? ' + url.replace('Example', 'Student'),
+        'We are meeting at the library for our next project, please join us for the weekly coding session https://example.org/new',
+    ]) {
+        f.message.message = { conversation };
+        await f.run();
+    }
+    f.message.message = {
+        extendedTextMessage: {
+            text: 'Beware',
+            contextInfo: { quotedMessage: { conversation: pitch } },
+        },
+    };
+    await f.run();
+    expect(f.query).not.toHaveBeenCalled();
+    expect(f.review.record).not.toHaveBeenCalled();
+});
+it('exempts admins and members at or past day fourteen from text rules', async () => {
+    for (const age of [11 * 86400, 14 * 86400, 15 * 86400]) {
+        const f = fixture(age, sample);
+        if (age === 11 * 86400) f.profile.attrs.type = 'admin';
+        f.message.message = { conversation: pitch };
+        await f.run();
+        expect(f.review.record).not.toHaveBeenCalled();
+        expect(f.remove).not.toHaveBeenCalled();
+    }
+});
+it('still enforces registered destinations just inside the 14 day boundary', async () => {
+    const f = fixture(14 * 86400 - 40);
+    await f.run();
+    expect(f.remove).toHaveBeenCalledOnce();
+});
+
+it('validates private campaign files', () => {
+    expect(parseCampaigns(JSON.stringify(sample))).toEqual(sample);
+    expect(() => parseCampaigns('[]')).toThrow();
+    expect(() => parseCampaigns('[{}]')).toThrow();
 });

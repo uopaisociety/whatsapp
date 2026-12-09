@@ -1,3 +1,4 @@
+import { classify, type Print } from './campaigns';
 import type { Review, Action } from './review';
 import { createHash } from 'node:crypto';
 import {
@@ -32,7 +33,7 @@ function destination(text: string, hashes: ReadonlySet<string> = registry) {
 export function registered(text: string, hashes: ReadonlySet<string> = registry) {
     return !!destination(text, hashes);
 }
-const windowSeconds = 72 * 3600;
+const windowSeconds = 14 * 86400;
 type Socket = Pick<WASocket, 'user' | 'query' | 'sendMessage' | 'communityParticipantsUpdate'>;
 async function metadata(sock: Socket, id: string) {
     // Baileys groupMetadata drops join_time. Only inspect it for a registry hit.
@@ -67,6 +68,7 @@ export function moderator(
     review: Review,
     hashes: ReadonlySet<string> = registry,
     enabledAt = Math.floor(Date.now() / 1000),
+    seeds: Print[] = [],
 ) {
     const seen = new Set<string>();
     return async function handle({
@@ -112,7 +114,8 @@ export function moderator(
             try {
                 const text = body(msg);
                 const matched = destination(text, hashes);
-                if (!matched) continue;
+                const hit = matched ? undefined : classify(text, review.approved, seeds);
+                if (!matched && !hit) continue;
                 seen.add(key.id);
                 if (seen.size > 512) seen.delete(seen.values().next().value!);
                 const own = [sock.user?.id, sock.user?.lid]
@@ -197,10 +200,19 @@ export function moderator(
                     sender: phone
                         ? '+' + phone.split('@')[0]
                         : 'WhatsApp ID ' + target.split('@')[0],
-                    url: matched,
+                    url:
+                        matched ||
+                        (hit?.kind === 'review'
+                            ? 'Similar message • review only'
+                            : 'Exact message fingerprint'),
+                    ...(hit?.kind === 'review' ? { candidate: hit.print.digest } : {}),
                     text,
                 });
                 if (!recorded) continue;
+                if (hit?.kind === 'review') {
+                    await review.update({ id, deletion: 'Review only', removal: 'Skipped' });
+                    continue;
+                }
                 const outcome: Action = {
                     id,
                     deletion: 'Deletion unconfirmed',

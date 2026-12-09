@@ -117,3 +117,34 @@ it('uploads evidence even if enforcement stalls, then delivers a late outcome', 
         vi.useRealTimers();
     }
 });
+it('promotes only explicitly confirmed local candidates and removes withdrawn approvals', async () => {
+    vi.useFakeTimers();
+    const digest = 'b'.repeat(64);
+    const decisions = vi
+        .fn(async (ids: string[]): Promise<string[]> => [])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([event.id]);
+    const sheet = { ...remote(), decisions };
+    const q = openOutbox(':memory:', sheet);
+    try {
+        await q.review.record({ ...event, candidate: digest });
+        await q.review.update({ id: event.id, deletion: 'Review only', removal: 'Skipped' });
+        await q.drain();
+        await q.drain();
+        expect(sheet.record).toHaveBeenCalledExactlyOnceWith(event);
+        expect(decisions).toHaveBeenCalledWith([event.id]);
+        expect(q.review.approved?.has(digest)).toBe(false);
+        vi.advanceTimersByTime(301000);
+        await q.drain();
+        expect(q.review.approved?.has(digest)).toBe(true);
+        vi.advanceTimersByTime(301000);
+        await q.drain();
+        expect(q.review.approved?.has(digest)).toBe(false);
+        vi.advanceTimersByTime(31 * 86400000);
+        await q.drain();
+        expect(decisions).toHaveBeenCalledTimes(3);
+    } finally {
+        q.close();
+        vi.useRealTimers();
+    }
+});

@@ -6,13 +6,16 @@ export type Evidence = {
     sender: string;
     url: string;
     text: string;
+    candidate?: string;
 };
 export type Action = {
     id: string;
-    deletion: 'Deletion requested' | 'Deletion unconfirmed';
+    deletion: 'Review only' | 'Deletion requested' | 'Deletion unconfirmed';
     removal: 'Removed' | 'Removal unconfirmed' | 'Skipped';
 };
 export interface Review {
+    approved?: ReadonlySet<string>;
+    decisions?: (ids: string[]) => Promise<string[]>;
     record: (data: Evidence) => Promise<boolean>;
     update: (data: Action) => Promise<void>;
 }
@@ -25,7 +28,7 @@ export function reviewConfig(env: NodeJS.ProcessEnv): Review | undefined {
         !/^[a-f0-9]{64}$/.test(key)
     )
         return;
-    async function write(action: string, data: Evidence | Action) {
+    async function write(action: string, data: Evidence | Action | { ids: string[] }) {
         const res = await fetch(url!, {
             method: 'POST',
             redirect: 'manual',
@@ -51,6 +54,15 @@ export function reviewConfig(env: NodeJS.ProcessEnv): Review | undefined {
         return (await receipt.text()).trim();
     }
     return {
+        async decisions(ids) {
+            const { approved } = JSON.parse(await write('decisions', { ids }));
+            if (
+                !Array.isArray(approved) ||
+                approved.some((id) => typeof id !== 'string' || !ids.includes(id))
+            )
+                throw Error('Invalid review decisions');
+            return approved;
+        },
         async record(data) {
             const reply = await write('record', data);
             if (reply === 'duplicate') return false;
