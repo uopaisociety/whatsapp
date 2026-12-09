@@ -4,9 +4,11 @@
 
 Use only the **AI Society UoP** Cloudflare account specified in the Worker configuration. The production D1 database and Turnstile widget belong to that account. The site key is restricted to uopaisociety.github.io. Other repositories under that hostname share its origin, so protect organisation write access.
 
-Worker bindings include DB, LIMIT (60 requests per minute per IP at the edge), HOST, TURNSTILE_SECRET, SERVICE_KEY and ADMIN_KEY. The last three are secrets. Generate two independent random 32-byte signing keys and store them as hex. The service receives only SERVICE_KEY. A trusted operator uses ADMIN_KEY for aggregate stats. Configure DISCORD_WEBHOOK as an optional Worker secret for alerts. Without it, the five-minute cron performs retention cleanup only. No alerts are sent until configured.
+Worker bindings include DB, LIMIT (600 submissions per minute per public IP at the edge), SESSION_LIMIT (5 verified requests per minute per temporary browser ID), HOST, TURNSTILE_SECRET, SERVICE_KEY and ADMIN_KEY. The last three are secrets. Generate two independent random 32-byte signing keys and store them as hex. The service receives only SERVICE_KEY. A trusted operator uses ADMIN_KEY for aggregate stats. Configure DISCORD_WEBHOOK as an optional Worker secret for alerts. Without it, the five-minute cron performs retention cleanup only. No alerts are sent until configured.
 
 Use the manual Worker workflow with a Society-scoped CLOUDFLARE_API_TOKEN in the protected society-cloudflare environment. Restrict deployment environments to main and reviewers. Provision secrets separately. Do not run migrations against any other account. The [organisation website](https://github.com/uopaisociety/uopaisociety.github.io) owns the Pages deployment. The published fallback offers email and UPSU membership while the Worker is offline.
+
+The website sends Turnstile a random browser ID as cData, reused for ten minutes when storage works. The Worker uses only the value returned by Siteverify and accepts challenges up to two minutes old. It forwards the Cloudflare client IP to Siteverify. Neither ID nor IP is written to D1. The limited counter records session throttling. Limits are approximate per edge location. Clearing storage or using another browser can change the ID. A shared gateway can still hit the flood limit. Never allowlist a campus network. Publish the website before requiring cData in the Worker.
 
 ## Linux service
 
@@ -31,7 +33,7 @@ Record the old test link privately and keep a second test phone available to che
 
 Only after the live acceptance checks and committee approval, clear TEST_COMMUNITY_JID, set COMMUNITY_JID to the real parent and run inspect again. Set ENABLE_ROTATION to that exact production ID. Create /etc/aisociety-join/rotation.enabled as root and run `sudo systemctl enable --now aisociety-join`. Check logs with `journalctl -u aisociety-join` and check the health URL. Verify the current invite is appropriate to publish. A leaked initial invite should be reset with approval before rollout.
 
-After confirming readiness, run the website repository’s Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
+After confirming readiness, run the website repositoryï¿½s Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
 
 ## Recovery and monitoring
 

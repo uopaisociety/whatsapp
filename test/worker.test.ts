@@ -5,6 +5,14 @@ import worker, { monitor, type Env } from '../apps/worker';
 import { sign, canonical, day } from '../apps/shared';
 let db: DatabaseSync, env: Env;
 const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+const ip = '192.0.2.1';
+const valid = () => ({
+    hostname: host,
+    success: true,
+    action: 'join',
+    cdata: crypto.randomUUID(),
+    challenge_ts: new Date().toISOString(),
+});
 const host = 'uopaisociety.github.io';
 const invite = 'A'.repeat(22);
 function prepare(sql: string) {
@@ -38,11 +46,12 @@ beforeEach(() => {
         SERVICE_KEY: 's'.repeat(40),
         ADMIN_KEY: 'a'.repeat(40),
         TURNSTILE_SECRET: 'test',
+        SESSION_LIMIT: { limit: async () => ({ success: true }) } as RateLimit,
         LIMIT: { limit: async () => ({ success: true }) } as RateLimit,
     };
     vi.stubGlobal(
         'fetch',
-        vi.fn(async () => Response.json({ hostname: host, success: true, action: 'join' })),
+        vi.fn(async () => Response.json(valid())),
     );
 });
 afterEach(() => {
@@ -71,7 +80,7 @@ function join(origin = 'https://' + host) {
     return send(
         new Request('https://worker.test/join', {
             method: 'POST',
-            headers: { origin },
+            headers: { origin, 'cf-connecting-ip': ip },
             body: new URLSearchParams({ 'cf-turnstile-response': 'test' }),
         }),
     );
@@ -81,8 +90,13 @@ it('does not reveal invites without a valid Turnstile result', async () => {
     expect((await join('https://attacker.example')).status).toBe(403);
     for (const bad of [
         { success: false },
-        { success: true, hostname: host, action: 'other' },
-        { success: true, hostname: 'bad.example', action: 'join' },
+        { ...valid(), action: 'other' },
+        { ...valid(), cdata: undefined },
+        { ...valid(), cdata: 'bad' },
+        { ...valid(), challenge_ts: 'invalid' },
+        { ...valid(), challenge_ts: new Date(Date.now() - 121000).toISOString() },
+        { ...valid(), challenge_ts: new Date(Date.now() + 60000).toISOString() },
+        { ...valid(), hostname: 'bad.example' },
     ]) {
         vi.mocked(fetch).mockResolvedValueOnce(Response.json(bad));
         expect((await join()).headers.get('location')).toContain('?error=verify');
@@ -137,7 +151,7 @@ it('returns a protected URL only to the website and attributes successful referr
     const request = (ref: string, origin = 'https://' + host) =>
         new Request('https://worker.test/join', {
             method: 'POST',
-            headers: { origin, accept: 'application/json' },
+            headers: { origin, 'cf-connecting-ip': ip, accept: 'application/json' },
             body: new URLSearchParams({ 'cf-turnstile-response': 'test', ref }),
         });
     expect((await send(request('instagram', 'https://attacker.example'))).status).toBe(403);
@@ -161,4 +175,37 @@ it('returns a protected URL only to the website and attributes successful referr
         'rejected:instagram': 1,
         rejected: 1,
     });
+});
+
+it('allows 300 students behind one gateway while throttling one repeated session', async () => {
+    await send(await signed(active()));
+    const config = readFileSync('apps/worker/wrangler.jsonc', 'utf8');
+    function limiter(name: string) {
+        const counts = new Map<string, number>();
+        const row = config.split('\n').find((line) => line.includes('"name": "' + name + '"'))!;
+        const max = Number(row.match(/"limit": (\d+)/)![1]);
+        return {
+            limit: async ({ key }: { key: string }) => {
+                const n = (counts.get(key) || 0) + 1;
+                counts.set(key, n);
+                return { success: n <= max };
+            },
+        } as RateLimit;
+    }
+    env.LIMIT = limiter('LIMIT');
+    env.SESSION_LIMIT = limiter('SESSION_LIMIT');
+    const repeated = valid();
+    for (let i = 0; i < 6; i++) {
+        vi.mocked(fetch).mockResolvedValueOnce(Response.json(repeated));
+        expect((await join()).headers.get('location')).toContain(
+            i < 5 ? 'chat.whatsapp.com' : 'error=busy',
+        );
+    }
+    const responses = await Promise.all(Array.from({ length: 300 }, () => join()));
+    expect(
+        responses.every((r) => r.headers.get('location') === 'https://chat.whatsapp.com/' + invite),
+    ).toBe(true);
+    for (const [, options] of vi.mocked(fetch).mock.calls)
+        expect((options?.body as URLSearchParams).get('remoteip')).toBe(ip);
+    expect(db.prepare("select count from metrics where event='limited'").get()?.count).toBe(1);
 });

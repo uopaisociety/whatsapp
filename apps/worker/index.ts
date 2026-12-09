@@ -2,6 +2,7 @@ import { canonical, sign, validUpdate, validCode, day } from '../shared';
 export interface Env {
     DB: D1Database;
     LIMIT: RateLimit;
+    SESSION_LIMIT: RateLimit;
     HOST: string;
     TURNSTILE_SECRET: string;
     SERVICE_KEY: string;
@@ -50,8 +51,7 @@ async function join(r: Request, env: Env, ctx: ExecutionContext) {
     };
     const fail = (error: string, status: number) =>
         json ? Response.json({ error }, { headers: resultHeaders, status }) : back(env, error);
-    if (!(await env.LIMIT.limit({ key: r.headers.get('cf-connecting-ip') || 'unknown' })).success)
-        return fail('busy', 429);
+
     if (!r.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
         return reply(415);
     const form = new URLSearchParams(await bounded(r));
@@ -63,16 +63,41 @@ async function join(r: Request, env: Env, ctx: ExecutionContext) {
         );
     const token = form.get('cf-turnstile-response');
     if (!token || token.length > 2048 || !env.TURNSTILE_SECRET) return fail('verify', 403);
+    const ip = r.headers.get('cf-connecting-ip');
+    if (!ip) return fail('offline', 503);
+    // Broad flood guard only. Many students may share one campus gateway.
+    if (!(await env.LIMIT.limit({ key: ip })).success) return fail('busy', 429);
     const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
         method: 'POST',
-        body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token }),
+        body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token, remoteip: ip }),
         signal: AbortSignal.timeout(8000),
     });
     if (!verify.ok) return fail('offline', 503);
-    const result = (await verify.json()) as { success: boolean; hostname: string; action: string };
-    if (result.success !== true || result.hostname !== env.HOST || result.action !== 'join') {
+    const result = (await verify.json()) as {
+        success: boolean;
+        hostname: string;
+        action: string;
+        cdata?: string;
+        challenge_ts?: string;
+    };
+    const age = Date.now() - Date.parse(result.challenge_ts || '');
+    if (
+        result.success !== true ||
+        result.hostname !== env.HOST ||
+        result.action !== 'join' ||
+        !Number.isFinite(age) ||
+        age < -30000 ||
+        age > 120000 ||
+        typeof result.cdata !== 'string' ||
+        !/^[a-f0-9-]{36}$/.test(result.cdata)
+    ) {
         track('rejected');
         return fail('verify', 403);
+    }
+    // Only use the value returned by Siteverify. It is a resettable throttle key, never proof of identity.
+    if (!(await env.SESSION_LIMIT.limit({ key: result.cdata })).success) {
+        track('limited');
+        return fail('busy', 429);
     }
     const s = await state(env);
     if (!s || stale(s)) {

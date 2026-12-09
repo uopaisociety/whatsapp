@@ -10,7 +10,8 @@
     "vars": { "HOST": "uopaisociety.github.io" },
     "triggers": { "crons": ["*/5 * * * *"] },
     "ratelimits": [
-        { "name": "LIMIT", "namespace_id": "74115", "simple": { "limit": 60, "period": 60 } },
+        { "name": "LIMIT", "namespace_id": "74115", "simple": { "limit": 600, "period": 60 } },
+        { "name": "SESSION_LIMIT", "namespace_id": "74116", "simple": { "limit": 5, "period": 60 } },
     ],
     "d1_databases": [
         {
