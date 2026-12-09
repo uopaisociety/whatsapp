@@ -66,16 +66,14 @@ export function moderator(
     general: string,
     review: Review,
     hashes: ReadonlySet<string> = registry,
+    enabledAt = Math.floor(Date.now() / 1000),
 ) {
-    const alerts: number[] = [];
     const seen = new Set<string>();
     return async ({ messages, type, requestId }: BaileysEventMap['messages.upsert']) => {
         if (
             type !== 'notify' ||
             requestId ||
             general === parent ||
-            review.chat === general ||
-            review.chat === parent ||
             !/^\d+(-\d+)?@g\.us$/.test(general)
         )
             return;
@@ -92,7 +90,13 @@ export function moderator(
                 continue;
             const sent = Number(msg.messageTimestamp);
             const now = Math.floor(Date.now() / 1000);
-            if (!Number.isSafeInteger(sent) || sent > now + 30 || sent < now - 300) continue;
+            if (
+                !Number.isSafeInteger(sent) ||
+                sent > now + 30 ||
+                sent < enabledAt ||
+                sent < now - 300
+            )
+                continue;
             try {
                 const text = body(msg);
                 const matched = destination(text, hashes);
@@ -171,7 +175,7 @@ export function moderator(
                     !['admin', 'superadmin'].includes(member(community, own)?.type || '')
                 )
                     continue;
-                const link = await review.record({
+                const recorded = await review.record({
                     id,
                     sent,
                     age: Math.floor((sent - joined) / 60),
@@ -181,7 +185,7 @@ export function moderator(
                     url: matched,
                     text,
                 });
-                if (!link) continue;
+                if (!recorded) continue;
                 const outcome: Action = {
                     id,
                     deletion: 'Deletion unconfirmed',
@@ -232,54 +236,11 @@ export function moderator(
                 } catch {
                     console.warn('Moderation action incomplete', id);
                 }
-                let logged = true;
                 try {
                     await review.update(outcome);
                 } catch {
-                    logged = false;
                     console.warn('Review update failed', id);
                 }
-                const room = await metadata(sock, review.chat);
-                if (
-                    !room ||
-                    getBinaryNodeChild(room, 'linked_parent')?.attrs.jid !== parent ||
-                    getBinaryNodeChild(room, 'default_sub_group') ||
-                    room.attrs.subject !== 'Spam registry' ||
-                    !member(room, own)
-                )
-                    continue;
-                const roster = getBinaryNodeChildren(room, 'participant')
-                    .map((p) => p.attrs.jid)
-                    .sort()
-                    .join('|');
-                if (createHash('sha256').update(roster).digest('hex') !== review.roster) {
-                    console.warn('Review room membership changed');
-                    continue;
-                }
-                const at = Date.now();
-                while (alerts.length && alerts[0] <= at - 60000) alerts.shift();
-                if (alerts.length >= 5) {
-                    console.warn('Review alert throttled', id);
-                    continue;
-                }
-                alerts.push(at);
-                const summary =
-                    outcome.removal === 'Removed'
-                        ? 'Member removed from Community'
-                        : outcome.removal === 'Skipped'
-                          ? 'Action skipped • please review'
-                          : 'Removal unconfirmed • please review';
-                await sock.sendMessage(review.chat, {
-                    text:
-                        'General • Spam alert #' +
-                        id +
-                        '\n' +
-                        summary +
-                        (logged ? '' : ' • Log update failed') +
-                        '\n' +
-                        link,
-                    linkPreview: null,
-                });
             } catch {
                 console.warn('General: moderation check or deletion failed.');
             }

@@ -21,25 +21,13 @@ function fixture(age = 3600) {
     const bot = node('participant', { jid: me, type: 'admin' });
     const chat = node('group', { id: '456' }, [node('linked_parent', { jid: parent }), user, bot]);
     const community = node('group', { id: parent }, [node('parent'), profile, bot]);
-    const room = node('group', { id: '789', subject: 'Spam registry' }, [
-        node('linked_parent', { jid: parent }),
-        bot,
-    ]);
     const review = {
-        chat: '789@g.us',
-        roster: createHash('sha256').update(me).digest('hex'),
-        record: vi.fn(async (): Promise<string | undefined> => 'https://docs.google.com/example'),
+        record: vi.fn(async () => true),
         update: vi.fn(async () => {}),
     };
     const remove = vi.fn(async () => [{ status: '200', jid: sender }]);
     const query = vi.fn(async (request: BinaryNode) =>
-        node('iq', {}, [
-            request.attrs.to === general
-                ? chat
-                : request.attrs.to === review.chat
-                  ? room
-                  : community,
-        ]),
+        node('iq', {}, [request.attrs.to === general ? chat : community]),
     );
     const sendMessage = vi.fn().mockResolvedValue({ key: { id: 'req' } });
     const handle = moderator(
@@ -53,6 +41,7 @@ function fixture(age = 3600) {
         general,
         review,
         hashes,
+        now - 60,
     );
     const message: WAMessage = {
         key: { id: 'message1', remoteJid: general, participant: sender, fromMe: false },
@@ -84,9 +73,13 @@ it('requests only one deletion for the specific key even with repeated notificat
     expect(f.review.record).toHaveBeenCalledWith(
         expect.objectContaining({ sender: '+333', text: 'Hello ' + url }),
     );
-    expect(f.sendMessage).toHaveBeenCalledTimes(2);
-    expect(f.sendMessage.mock.calls[1][1].text).not.toContain(url);
-    expect(f.sendMessage.mock.calls[1][1].text).not.toContain('+333');
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.review.update).toHaveBeenCalledWith(
+        expect.objectContaining({ deletion: 'Deletion requested', removal: 'Removed' }),
+    );
+    expect(f.query.mock.calls.every(([req]) => [general, parent].includes(req.attrs.to))).toBe(
+        true,
+    );
 });
 it('recognises own captions and phone number aliases', async () => {
     const f = fixture();
@@ -95,7 +88,7 @@ it('recognises own captions and phone number aliases', async () => {
     f.message.key.participantAlt = sender;
     f.profile.attrs.join_time = String((now - 60) * 1000);
     await f.run();
-    expect(f.sendMessage).toHaveBeenCalledTimes(2);
+    expect(f.sendMessage).toHaveBeenCalledOnce();
 });
 it.each([72 * 3600, 72 * 3600 + 1, -300, NaN])(
     'skips old or unknown Community joins (%s)',
@@ -160,4 +153,42 @@ it('takes no action without a private receipt', async () => {
     await f.run();
     expect(f.sendMessage).not.toHaveBeenCalled();
     expect(f.remove).not.toHaveBeenCalled();
+});
+
+it('ignores messages predating activation and duplicate log receipts', async () => {
+    const f = fixture();
+    f.message.messageTimestamp = now - 90;
+    await f.run();
+    expect(f.query).not.toHaveBeenCalled();
+    f.message.messageTimestamp = now;
+    f.review.record.mockResolvedValueOnce(false);
+    await f.run();
+    expect(f.review.record).toHaveBeenCalledOnce();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+});
+it('skips enforcement after promotion while saving evidence', async () => {
+    const f = fixture();
+    f.review.record.mockImplementationOnce(async () => {
+        f.profile.attrs.type = 'admin';
+        return true;
+    });
+    await f.run();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+    expect(f.review.update).toHaveBeenCalledWith(expect.objectContaining({ removal: 'Skipped' }));
+});
+it('never sends alerts when the spreadsheet outcome write fails', async () => {
+    const f = fixture();
+    f.review.update.mockRejectedValueOnce(Error());
+    await f.run();
+    expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(general, { delete: f.message.key });
+});
+it('does not remove when the deletion request fails', async () => {
+    const f = fixture();
+    f.sendMessage.mockRejectedValueOnce(Error());
+    await f.run();
+    expect(f.remove).not.toHaveBeenCalled();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.review.update).toHaveBeenCalledWith(expect.objectContaining({ removal: 'Skipped' }));
 });

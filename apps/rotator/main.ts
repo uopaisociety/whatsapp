@@ -151,7 +151,7 @@ async function run() {
             const review = reviewConfig(process.env);
             if (general && review) {
                 sock.ev.on('messages.upsert', moderator(sock, jid, general, review));
-                console.info('General moderation enabled with private review log.');
+                console.info('General moderation enabled with spreadsheet-only reporting.');
             } else if (general)
                 console.warn('Moderation disabled: incomplete review configuration.');
             let sync = 0,

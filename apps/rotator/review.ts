@@ -13,30 +13,16 @@ export type Action = {
     removal: 'Removed' | 'Removal unconfirmed' | 'Skipped';
 };
 export interface Review {
-    chat: string;
-    roster: string;
-    record: (data: Evidence) => Promise<string | undefined>;
+    record: (data: Evidence) => Promise<boolean>;
     update: (data: Action) => Promise<void>;
 }
 export function reviewConfig(env: NodeJS.ProcessEnv): Review | undefined {
-    const {
-        SPAM_REGISTRY_JID: chat,
-        SPAM_ROSTER_HASH: roster,
-        SPAM_LOG_URL: url,
-        SPAM_LOG_KEY: key,
-        SPAM_SHEET_URL: sheet,
-    } = env;
+    const { SPAM_LOG_URL: url, SPAM_LOG_KEY: key } = env;
     if (
-        !chat ||
-        !/^\d+(-\d+)?@g\.us$/.test(chat) ||
-        !roster ||
-        !/^[a-f0-9]{64}$/.test(roster) ||
         !url ||
         !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url) ||
         !key ||
-        !/^[a-f0-9]{64}$/.test(key) ||
-        !sheet ||
-        !/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+\/edit#gid=\d+$/.test(sheet)
+        !/^[a-f0-9]{64}$/.test(key)
     )
         return;
     async function write(action: string, data: Evidence | Action) {
@@ -65,14 +51,12 @@ export function reviewConfig(env: NodeJS.ProcessEnv): Review | undefined {
         return (await receipt.text()).trim();
     }
     return {
-        chat,
-        roster,
         async record(data) {
             const reply = await write('record', data);
-            if (reply === 'duplicate') return;
+            if (reply === 'duplicate') return false;
             const match = /^recorded:(\d{1,7})$/.exec(reply);
             if (!match || Number(match[1]) < 4) throw Error('Missing incident receipt');
-            return sheet + '&range=A' + match[1];
+            return true;
         },
         async update(data) {
             if ((await write('update', data)) !== 'updated') throw Error('Update failed');
