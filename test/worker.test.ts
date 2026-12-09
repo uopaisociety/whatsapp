@@ -222,6 +222,7 @@ async function mail(path: string, body: Record<string, string>, origin = 'https:
 }
 async function setupMail() {
     await send(await signed(active()));
+    env.MAIL_HMAC = 'b'.repeat(64);
     env.MAIL_KEY = 'x'.repeat(64);
     env.MAIL_URL = 'https://script.google.com/mock';
     vi.mocked(fetch).mockImplementation(async () => new Response('sent'));
@@ -240,7 +241,9 @@ it('sends only to allowed addresses and consumes the link exactly once using the
     expect(fetch).not.toHaveBeenCalled();
     const res = await mail('email', { email: 'Student@MYPORT.ac.uk' });
     expect(res.status).toBe(202);
-    const { to, token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const { to, token } = JSON.parse(
+        JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).payload,
+    );
     expect(to).toBe('student@myport.ac.uk');
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(await res.text()).toBe('{}');
@@ -258,7 +261,9 @@ it('expires links, limits repeated mail and allows another student on the same g
     await setupMail();
     const email = 's@port.ac.uk';
     expect((await mail('email', { email })).status).toBe(202);
-    const { token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const { token } = JSON.parse(
+        JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).payload,
+    );
     expect((await mail('email', { email })).status).toBe(429);
     db.exec('UPDATE mail_links SET issued=issued-901000');
     expect((await mail('redeem', { token })).status).toBe(410);
@@ -296,7 +301,9 @@ it('pauses new mail after a burst without blocking redemption or normal joins', 
     expect(burst.filter((r) => r.status === 202)).toHaveLength(10);
     expect(burst.filter((r) => r.status === 429)).toHaveLength(14);
     expect(fetch).toHaveBeenCalledTimes(10);
-    const { token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const { token } = JSON.parse(
+        JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).payload,
+    );
     env.LIMIT.limit = async ({ key }) => ({ success: key !== 'mail:' + ip });
     expect((await mail('redeem', { token })).status).toBe(200);
     vi.mocked(fetch).mockResolvedValueOnce(Response.json(valid()));

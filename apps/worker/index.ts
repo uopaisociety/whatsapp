@@ -1,4 +1,4 @@
-import { canonical, sign, validUpdate, validCode, day } from '../shared';
+import { signedPost, canonical, sign, validUpdate, validCode, day } from '../shared';
 export interface Env {
     DB: D1Database;
     LIMIT: RateLimit;
@@ -7,6 +7,7 @@ export interface Env {
     TURNSTILE_SECRET: string;
     SERVICE_KEY: string;
     MAIL_KEY?: string;
+    MAIL_HMAC?: string;
     MAIL_URL?: string;
     ADMIN_KEY: string;
     DISCORD_WEBHOOK?: string;
@@ -160,6 +161,7 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
         b.toString(16).padStart(2, '0'),
     ).join('');
+    if (!env.MAIL_HMAC) return result(503);
     const recipient = await sign(key, 'mail:' + to);
     const gateway = await sign(key, 'gateway:' + ip);
     const digest = await sign(key, 'token:' + token);
@@ -190,7 +192,10 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
         )
         .run();
     if (!reservation.meta.changes) return result(429);
-    return (await mailReceipt(env.MAIL_URL, JSON.stringify({ key, to, token }))) === 'sent'
+    return (await mailReceipt(
+        env.MAIL_URL,
+        await signedPost(env.MAIL_HMAC!, 'mail', { to, token }),
+    )) === 'sent'
         ? result(202)
         : result(503);
 }
@@ -257,7 +262,13 @@ async function internal(r: Request, env: Env, path: string) {
         .run();
     if (!receipt.meta.changes) return reply(409);
     if (checkMail) {
-        const ready = !!env.MAIL_URL && (await mailReceipt(env.MAIL_URL, '{}')) === 'denied';
+        const ready =
+            !!env.MAIL_URL &&
+            !!env.MAIL_HMAC &&
+            (await mailReceipt(
+                env.MAIL_URL,
+                await signedPost(env.MAIL_HMAC, 'mail', { action: 'ping' }),
+            )) === 'ready';
         return reply(ready ? 200 : 503, { ready });
     }
     if (stats) {

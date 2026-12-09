@@ -37,3 +37,11 @@ export async function sign(secret: string, message: string) {
 export function canonical(method: string, path: string, time: string, nonce: string, body: string) {
     return [method, path, time, nonce, body].join('\n');
 }
+
+export async function signedPost(key: string, scope: 'mail' | 'moderation', data: object) {
+    const ts = Date.now(),
+        nonce = crypto.randomUUID().replaceAll('-', ''),
+        payload = JSON.stringify(data);
+    const sig = await sign(key, ['v1', scope, ts, nonce, payload].join('\n'));
+    return JSON.stringify({ ts, nonce, payload, sig });
+}
