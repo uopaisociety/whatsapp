@@ -43,7 +43,7 @@ async function metric(env: Env, event: string) {
         .bind(event)
         .run();
 }
-const sources = new Set(['instagram', 'linktree', 'upsu', 'luma', 'qr', 'website']);
+const sources = new Set(['instagram', 'linktree', 'inbox', 'upsu', 'luma', 'qr', 'website']);
 async function join(r: Request, env: Env, ctx: ExecutionContext) {
     if (r.headers.get('origin') !== 'https://' + env.HOST) return reply(403);
     const json = r.headers.get('accept') === 'application/json';
