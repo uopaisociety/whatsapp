@@ -15,3 +15,16 @@ playwright-report/
 *.tgz
 *.zip
 *.local
+
+# Private deployment files, invite state, campaign data and mailbox credentials
+service.env
+*.pem
+*.key
+*.ppk
+creds.json
+campaigns.json
+.clasprc.json
+*.sqlite-*
+*.db-*
+*.tar
+*.bak
