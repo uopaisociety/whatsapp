@@ -10,7 +10,7 @@
         "build": "vite build apps/web --base=./",
         "dev": "vite apps/web",
         "test": "vitest run test",
-        "check": "tsc --noEmit && vitest run && pnpm build",
+        "check": "tsc --noEmit && pnpm test && pnpm build",
         "rotator": "tsx apps/rotator/main.ts",
         "worker": "wrangler dev --config apps/worker/wrangler.jsonc",
         "format": "prettier --write apps test e2e"
