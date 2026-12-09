@@ -1,0 +1,214 @@
+import { makeWASocket, DisconnectReason, jidNormalizedUser, type WASocket } from 'baileys';
+import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import QRCode from 'qrcode';
+import pino from 'pino';
+import { openStore } from './store';
+import { reconcile } from './engine';
+import { requireCode } from '../shared';
+import { publish, heartbeat, stats } from './api';
+process.umask(0o077);
+if (existsSync('.env')) process.loadEnvFile('.env');
+const [cmd = 'help', target] = process.argv.slice(2);
+const jid = process.env.COMMUNITY_JID || '';
+const dir = resolve(process.env.STATE_DIR || 'state');
+const daemon = cmd === 'serve';
+const test = cmd === 'reset-test';
+const terminal = process.stdin.isTTY && process.stdout.isTTY;
+const logger = pino({ level: 'silent' });
+async function check(sock: WASocket) {
+    const meta = await sock.groupMetadata(jid);
+    const own = [sock.user?.id, sock.user?.lid, sock.authState.creds.me?.lid]
+        .filter(Boolean)
+        .map((v) => jidNormalizedUser(v!));
+    const admin = meta.participants.some(
+        (p) =>
+            [p.id, p.phoneNumber, p.lid].some((id) => id && own.includes(jidNormalizedUser(id))) &&
+            (p.admin === 'admin' || p.admin === 'superadmin'),
+    );
+    if (meta.id !== jid || !meta.isCommunity || meta.isCommunityAnnounce || !admin)
+        throw Error('Wrong target or missing admin');
+    return meta;
+}
+async function run() {
+    if (cmd === 'stats') {
+        console.log(await stats());
+        return;
+    }
+    if (!['pair', 'list', 'inspect', 'serve', 'reset-test'].includes(cmd)) {
+        console.log(
+            'Use pair, list, inspect, reset-test <test-jid>, serve or stats. Default performs no network calls.',
+        );
+        return;
+    }
+    if (!daemon && !terminal) throw Error('Interactive terminal required');
+    if (!['pair', 'list'].includes(cmd) && !/^\d+(-\d+)?@g\.us$/.test(jid))
+        throw Error('Missing community');
+    if (
+        daemon &&
+        (process.env.ENABLE_ROTATION !== jid || !process.env.SERVICE_KEY || !process.env.WORKER_URL)
+    )
+        throw Error('Service locked');
+    if (
+        test &&
+        (target !== jid || process.env.TEST_COMMUNITY_JID !== jid || process.env.ENABLE_ROTATION)
+    )
+        throw Error('Test locked');
+    const store = openStore(dir);
+    if (cmd !== 'pair' && !store.auth.creds.me) {
+        console.error('Pair the spare account in an interactive terminal first.');
+        process.exitCode = 2;
+        return;
+    }
+    let force = false;
+    if (daemon)
+        process.on('SIGUSR2', () => {
+            force = true;
+        });
+    let delay = 2000;
+    for (;;) {
+        const sock = makeWASocket({
+            auth: store.auth,
+            logger,
+            markOnlineOnConnect: false,
+            syncFullHistory: false,
+            shouldSyncHistoryMessage: () => false,
+            defaultQueryTimeoutMs: 25000,
+            connectTimeoutMs: 30000,
+        });
+        sock.ev.on('creds.update', store.saveCreds);
+        let closed = false,
+            reason = 0;
+        const opened = await new Promise<boolean>((done) => {
+            sock.ev.on('connection.update', async (event) => {
+                if (event.qr) {
+                    if (cmd !== 'pair') {
+                        console.error('Session needs pairing.');
+                        process.exit(2);
+                    }
+                    console.log(await QRCode.toString(event.qr, { type: 'terminal', small: true }));
+                }
+                if (event.connection === 'open') done(true);
+                if (event.connection === 'close') {
+                    closed = true;
+                    reason = (event.lastDisconnect?.error as any)?.output?.statusCode ?? 0;
+                    done(false);
+                }
+            });
+        });
+        if (opened) {
+            delay = 2000;
+            if (cmd === 'pair') {
+                store.saveCreds();
+                console.log('Account linked. No invite was read or changed.');
+                process.exit(0);
+            }
+            if (cmd === 'list') {
+                const groups = await sock.groupFetchAllParticipating();
+                for (const g of Object.values(groups))
+                    if (g.isCommunity) console.log(g.id, JSON.stringify(g.subject));
+                process.exit(0);
+            }
+            const read = async () => {
+                await check(sock);
+                return sock.communityInviteCode(jid);
+            };
+            if (!daemon) {
+                const meta = await check(sock);
+                const before = requireCode(await sock.communityInviteCode(jid));
+                console.log(
+                    'Verified parent Community, admin role and readable invite:',
+                    JSON.stringify(meta.subject),
+                    jid,
+                );
+                if (test) {
+                    const { createInterface } = await import('node:readline/promises');
+                    const rl = createInterface({ input: process.stdin, output: process.stdout });
+                    if (
+                        (await rl.question(
+                            'This invalidates the disposable invite. Type RESET ' +
+                                jid +
+                                ' to proceed: ',
+                        )) !==
+                        'RESET ' + jid
+                    )
+                        process.exit(2);
+                    rl.close();
+                    await check(sock);
+                    await sock.communityRevokeInvite(jid);
+                    const after = requireCode(await read());
+                    if (before === after) throw Error('No change');
+                    console.log(
+                        'New invite observed. Check old and new links and notifications on the test phones.',
+                    );
+                }
+                process.exit(0);
+            }
+            let sync = 0,
+                beat = 0;
+            while (!closed) {
+                try {
+                    const now = Date.now();
+                    const last = store.load(jid);
+                    if (
+                        force ||
+                        now >= sync ||
+                        !last ||
+                        now >= last.due ||
+                        last.phase !== 'ready'
+                    ) {
+                        const requested = force;
+                        force = false;
+                        const s = await reconcile(
+                            {
+                                read,
+                                revoke: async () => {
+                                    await check(sock);
+                                    return sock.communityRevokeInvite(jid);
+                                },
+                                save: (s) => store.save(jid, s),
+                                publish,
+                            },
+                            last,
+                            now,
+                            requested,
+                        );
+                        sync = Math.min(s.due, now + 900000);
+                        console.log(
+                            'Invite synchronised. Next scheduled rotation:',
+                            new Date(s.due).toISOString(),
+                        );
+                    }
+                    if (now >= beat) {
+                        await heartbeat();
+                        beat = now + 300000;
+                    }
+                } catch {
+                    console.error(
+                        'Sync failed. Check connectivity, admin role and pending reset state.',
+                    );
+                    await sleep(45000);
+                }
+                await sleep(15000);
+            }
+        }
+        if (
+            reason === DisconnectReason.loggedOut ||
+            reason === DisconnectReason.connectionReplaced ||
+            reason === DisconnectReason.badSession
+        ) {
+            console.error('Session invalid or replaced. Check linked devices.');
+            process.exit(2);
+        }
+        if (!daemon && reason !== DisconnectReason.restartRequired) throw Error('Disconnected');
+        await sleep(delay);
+        delay = Math.min(60000, delay * 2);
+    }
+}
+run().catch(() => {
+    console.error(
+        'Stopped safely. Check the command, pairing, target admin permissions and configuration.',
+    );
+    process.exit(1);
+});

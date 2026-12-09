@@ -1,0 +1,23 @@
+{
+    "$schema": "../../node_modules/wrangler/config-schema.json",
+    "name": "uopaisociety-join",
+    "account_id": "4798037e9ff9bff86f5212a8b1c41ad1",
+    "main": "index.ts",
+    "compatibility_date": "2026-12-01",
+    "workers_dev": true,
+    "preview_urls": false,
+    "observability": { "enabled": false },
+    "vars": { "HOST": "uopaisociety.github.io" },
+    "triggers": { "crons": ["*/5 * * * *"] },
+    "ratelimits": [
+        { "name": "LIMIT", "namespace_id": "74115", "simple": { "limit": 60, "period": 60 } },
+    ],
+    "d1_databases": [
+        {
+            "binding": "DB",
+            "database_name": "uopaisociety-join",
+            "database_id": "fdd8615f-4d05-49ac-89b6-d32161bef3d1",
+            "migrations_dir": "migrations",
+        },
+    ],
+}

@@ -1,0 +1,255 @@
+* {
+    box-sizing: border-box;
+}
+:root {
+    color-scheme: dark;
+    background: #101017;
+    color: #f6f5fd;
+    font-family: 'Space Grotesk Variable', Arial, sans-serif;
+    --purple: #bba8ff;
+    --muted: #b6b5c5;
+}
+body {
+    max-width: 1420px;
+    margin: auto;
+    padding: 0 7%;
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+}
+header,
+footer,
+main,
+.brand,
+.label,
+button {
+    display: flex;
+    align-items: center;
+}
+header,
+footer {
+    justify-content: space-between;
+    padding: clamp(22px, 4vh, 54px) 0;
+}
+.brand {
+    gap: 12px;
+    font-weight: 650;
+    font-size: 21px;
+    line-height: 1.25;
+    letter-spacing: -0.04em;
+}
+small {
+    display: block;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 450;
+    letter-spacing: 0;
+}
+a,
+button {
+    font: inherit;
+    color: inherit;
+    text-underline-offset: 4px;
+    cursor: pointer;
+}
+button {
+    background: none;
+    border: 0;
+    padding: 0;
+}
+.events {
+    text-decoration: none;
+    font-weight: 550;
+}
+.events span {
+    color: var(--purple);
+    margin-left: 3px;
+}
+main {
+    position: relative;
+    flex: 1;
+    padding: 48px 0;
+}
+.art {
+    position: absolute;
+    right: -5%;
+    width: 59%;
+    aspect-ratio: 1;
+    max-height: 100%;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+}
+canvas {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+}
+section {
+    position: relative;
+    width: 51%;
+}
+.label {
+    gap: 10px;
+    font-size: 12px;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: #d2c9fa;
+    font-weight: 550;
+}
+.label span {
+    width: 8px;
+    height: 8px;
+    background: #8cf3b0;
+    border-radius: 50%;
+}
+h1 {
+    font-weight: 600;
+    font-size: clamp(60px, 7.7vw, 112px);
+    line-height: 0.99;
+    letter-spacing: -0.077em;
+    margin: 26px 0;
+}
+em {
+    font-style: normal;
+    color: var(--purple);
+}
+p {
+    font-size: clamp(17px, 1.47vw, 21px);
+    line-height: 1.55;
+    color: #c3c2d1;
+    max-width: 23em;
+    margin: 0 0 28px;
+    letter-spacing: -0.015em;
+}
+form button {
+    background: #92f4b8;
+    color: #10251b;
+    padding: 17px 22px;
+    border-radius: 13px;
+    gap: 12px;
+    font-weight: 650;
+    min-width: min(100%, 310px);
+    justify-content: center;
+    transition: background 0.18s;
+}
+button span {
+    margin-left: auto;
+    font-size: 22px;
+    line-height: 1;
+}
+form button:hover {
+    background: #bbffd3;
+}
+button:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+#verify:not(:empty) {
+    margin-bottom: 12px;
+    max-width: 310px;
+}
+#status {
+    font-size: 14px;
+    color: var(--muted);
+    line-height: 1.55;
+    max-width: 360px;
+}
+#status:not(:empty) {
+    margin-top: 14px;
+}
+#status a {
+    color: var(--purple);
+}
+footer {
+    border-top: 1px solid #30303d;
+    color: var(--muted);
+    font-size: 14px;
+    gap: 12px;
+}
+footer a {
+    color: #f6f5fd;
+}
+a:hover,
+#privacy:hover {
+    color: var(--purple);
+}
+dialog {
+    width: min(92vw, 470px);
+    background: #1a1925;
+    color: inherit;
+    border: 1px solid #424052;
+    border-radius: 20px;
+    padding: 30px;
+}
+dialog::backdrop {
+    background: #08080fc9;
+}
+dialog p {
+    font-size: 16px;
+}
+dialog h2 {
+    margin-top: 0;
+}
+dialog button {
+    margin-top: 24px;
+    min-width: 100%;
+}
+:focus-visible {
+    outline: 3px solid #f5d888;
+    outline-offset: 5px;
+}
+@media (max-width: 760px) {
+    body {
+        padding: 0 6%;
+    }
+    header,
+    footer {
+        padding: 20px 0;
+    }
+    .brand {
+        font-size: 18px;
+        gap: 7px;
+    }
+    .brand img {
+        width: 35px;
+    }
+    small {
+        font-size: 11px;
+    }
+    main {
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 0 30px;
+    }
+    .art {
+        position: relative;
+        right: auto;
+        width: 100%;
+        height: clamp(160px, 31svh, 320px);
+        margin: 0 0 10px;
+    }
+    section {
+        width: 100%;
+        max-width: 430px;
+    }
+    h1 {
+        font-size: clamp(52px, 14vw, 78px);
+        margin: 15px 0;
+    }
+    p {
+        margin-bottom: 20px;
+        font-size: 16px;
+    }
+    form button,
+    #verify:not(:empty) {
+        width: 100%;
+        max-width: none;
+    }
+    footer {
+        font-size: 12px;
+    }
+    .label {
+        font-size: 11px;
+    }
+}

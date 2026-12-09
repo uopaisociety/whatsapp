@@ -1,0 +1,27 @@
+name: Deploy Society Worker
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  worker:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: society-cloudflare
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - name: Migrate and deploy to AI Society UoP
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 4798037e9ff9bff86f5212a8b1c41ad1
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          pnpm exec wrangler d1 migrations apply uopaisociety-join --remote --config apps/worker/wrangler.jsonc
+          pnpm exec wrangler deploy --config apps/worker/wrangler.jsonc

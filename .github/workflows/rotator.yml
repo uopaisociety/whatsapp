@@ -1,0 +1,23 @@
+name: Package VPS release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: git archive --format=tar.gz -o service.tgz HEAD apps/rotator apps/shared.ts ops package.json pnpm-lock.yaml tsconfig.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: society-rotator
+          path: service.tgz

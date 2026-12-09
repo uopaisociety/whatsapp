@@ -1,0 +1,42 @@
+[Unit]
+Description=AI Society WhatsApp invitation rotation
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/aisociety-join/rotation.enabled
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=aisociety
+Group=aisociety
+WorkingDirectory=/opt/aisociety-join/current
+EnvironmentFile=/etc/aisociety-join/service.env
+Environment=NODE_ENV=production
+Environment=STATE_DIR=/var/lib/aisociety-join
+StateDirectory=aisociety-join
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node --max-old-space-size=144 --import tsx apps/rotator/main.ts serve
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=30
+MemoryHigh=208M
+MemoryMax=256M
+TasksMax=48
+CPUQuota=50%
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

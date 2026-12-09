@@ -1,0 +1,43 @@
+# Committee operations
+
+## Deployment boundaries
+
+Use only the **AI Society UoP** Cloudflare account specified in the Worker configuration. The production D1 database and Turnstile widget belong to that account. The site key is restricted to uopaisociety.github.io. Other repositories under that hostname share its origin, so protect organisation write access.
+
+Worker bindings include DB, LIMIT (60 requests per minute per IP at the edge), HOST, TURNSTILE_SECRET, SERVICE_KEY and ADMIN_KEY. The last three are secrets. Generate two independent random 32-byte signing keys and store them as hex. The service receives only SERVICE_KEY. A trusted operator uses ADMIN_KEY for aggregate stats. Configure DISCORD_WEBHOOK as an optional Worker secret for alerts. Without it, the five-minute cron performs retention cleanup only. No alerts are sent until configured.
+
+Use the manual Worker workflow with a Society-scoped CLOUDFLARE_API_TOKEN in the protected society-cloudflare environment. Restrict deployment environments to main and reviewers. Provision secrets separately. Do not run migrations against any other account. The Pages workflow requires GitHub Pages configured for Actions and a ready Worker. Publishing is a separate manual step after acceptance.
+
+## Linux service
+
+Prerequisites are Linux with systemd, Node 22.22.1 at /usr/bin/node, curl, tar, openssl, sudo and runuser. From a trusted clean release run `sudo bash ops/install.sh`. The installer verifies pnpm integrity, installs locked production dependencies under a dedicated user, tests the release, switches the current symlink and leaves the running process alone. For later updates, stop rotation outside its scheduled window and restart only after checking the new version. To roll back, repoint current to the previous verified release and restart. The manual release workflow builds the deployable archive, which contains no credentials. Never give CI a general-purpose root SSH key.
+
+The root-owned /etc/aisociety-join/service.env must have group aisociety and mode 0640. Include WORKER_URL, SERVICE_KEY, COMMUNITY_JID, TEST_COMMUNITY_JID and ENABLE_ROTATION from the example. Leave the last three empty initially. No ADMIN_KEY is needed here. Keep /var/lib/aisociety-join private (0700). It contains the linked-device credentials, Signal keys and latest invite. Use encrypted storage and backups. Do not copy this directory into a repository, log, or ticket.
+
+## Pair and inspect without a reset
+
+Use a private interactive SSH terminal. Run only one WhatsApp client for the session. The console refuses to run while systemd is active.
+
+1. Run `sudo /opt/aisociety-join/console pair`. On the spare phone open WhatsApp → Linked devices → Link a device. Scan the terminal QR privately. Pairing does not reset an invite.
+2. Run `sudo /opt/aisociety-join/console list`. Find the disposable parent Community. Give the spare account Community admin privileges in that test Community.
+3. Use sudoedit on /etc/aisociety-join/service.env to set COMMUNITY_JID to the disposable parent ID. Keep ENABLE_ROTATION empty.
+4. Run `sudo /opt/aisociety-join/console inspect`. Confirm the displayed subject and admin check. No link is printed. If access fails, check phone and linked identity, Community permissions, and upstream Baileys support. Do not substitute an announcement group.
+
+## Only after explicit permission to invalidate the test invite
+
+Record the old test link privately and keep a second test phone available to check notifications. Set TEST_COMMUNITY_JID to the same disposable ID and keep ENABLE_ROTATION empty. Run `sudo /opt/aisociety-join/console reset-test TEST_ID` substituting the real disposable ID. The console requires typing RESET followed by that ID. Confirm the old link fails, the replacement works, the correct Community opens, and observers see no unwanted notifications or system messages. Repeat only with permission. On an ambiguous result inspect the phone before trying again. The test command never publishes an invite.
+
+## Production activation
+
+Only after the live acceptance checks and committee approval, clear TEST_COMMUNITY_JID, set COMMUNITY_JID to the real parent and run inspect again. Set ENABLE_ROTATION to that exact production ID. Create /etc/aisociety-join/rotation.enabled as root and run `sudo systemctl enable --now aisociety-join`. Check logs with `journalctl -u aisociety-join` and check the health URL. Verify the current invite is appropriate to publish. A leaked initial invite should be reset with approval before rollout.
+
+Run the Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
+
+## Recovery and monitoring
+
+- Stop with `sudo systemctl disable --now aisociety-join` and remove the enable marker to prevent starts. Stopping does not revoke a link. To pause redirects immediately run `UPDATE current_invite SET status='offline', code=NULL WHERE id=1;` on the Society D1 database **after stopping the service**.
+- For an authorised emergency rotation send SIGUSR2 to the active main process using `sudo systemctl kill --kill-whom=main --signal=SIGUSR2 aisociety-join`. The next loop checks current state first. A changed code or pending upload is reconciled before another reset is allowed.
+- If an uncertain reset still shows the old code, joins stay paused. Check the phone, resolve permission issues, and have an authorised admin reset once manually if needed. A newly observed code resumes publication. Never delete the journal to force a retry.
+- If logged out, stop the service, unlink the old device from the spare phone, securely quarantine the old session database, and pair again. Do not share QR codes. Recheck admin access and publication state before restarting.
+- The Worker refuses to redirect after 24 hours plus a 30-minute grace period from the last observed code change. WhatsApp itself can keep accepting the old link if the reset failed. A missing heartbeat for 15 minutes or a prolonged outage triggers the optional webhook. Verify with `pnpm rotator stats` from a trusted workstation with the local admin key. Stats omit invitation codes. Rotate signing keys in both locations after suspected disclosure.
+- Nonces expire after five minutes, daily counts and rotation records after 90 days. Verify provider logging settings independently. Never enable request body, credential or invite logging.
