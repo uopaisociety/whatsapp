@@ -1,0 +1,125 @@
+import { it, expect, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { type WASocket, type WAMessage, type BinaryNode } from 'baileys';
+import { moderator, registered } from '../apps/rotator/moderation';
+const parent = '123@g.us',
+    general = '456@g.us',
+    sender = '111@lid',
+    me = '222@lid';
+const path = 'chat.whatsapp.com/ExampleInvite123456789';
+const url = 'https://' + path;
+const hashes = new Set([createHash('sha256').update(path).digest('hex')]);
+const now = Math.floor(Date.now() / 1000);
+function fixture(age = 3600) {
+    const node = (
+        tag: string,
+        attrs: Record<string, string> = {},
+        content: BinaryNode[] = [],
+    ): BinaryNode => ({ tag, attrs, content });
+    const user = node('participant', { jid: sender, phone_number: '333@s.whatsapp.net' });
+    const profile = node('participant', { jid: sender, join_time: String(now - age) });
+    const bot = node('participant', { jid: me, type: 'admin' });
+    const chat = node('group', { id: '456' }, [node('linked_parent', { jid: parent }), user, bot]);
+    const community = node('group', { id: parent }, [node('parent'), profile]);
+    const query = vi.fn(async (request: BinaryNode) =>
+        node('iq', {}, [request.attrs.to === general ? chat : community]),
+    );
+    const sendMessage = vi.fn();
+    const handle = moderator(
+        { user: { id: me }, query, sendMessage } as unknown as WASocket,
+        parent,
+        general,
+        hashes,
+    );
+    const message: WAMessage = {
+        key: { id: 'message1', remoteJid: general, participant: sender, fromMe: false },
+        message: { conversation: 'Hello ' + url },
+        messageTimestamp: now,
+    };
+    const run = () => handle({ messages: [message], type: 'notify' });
+    return { run, handle, message, chat, profile, user, bot, sendMessage, query };
+}
+it('checks only exact destinations and preserves the case of invite codes', () => {
+    expect(registered('See (' + url + '?mode=gi_t).', hashes)).toBe(true);
+    expect(registered(path + '!', hashes)).toBe(true);
+    for (const text of [
+        url + 'More',
+        url + '/other',
+        url.toLowerCase(),
+        'https://example.com/' + path,
+        'https://not' + path,
+        'assignment help',
+        'https://wa.me/1234',
+    ])
+        expect(registered(text, hashes)).toBe(false);
+});
+it('requests only one deletion for the specific key even with repeated notifications', async () => {
+    const f = fixture();
+    await Promise.all([f.run(), f.run()]);
+    expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(general, { delete: f.message.key });
+});
+it('recognises own captions and phone number aliases', async () => {
+    const f = fixture();
+    f.message.message = { imageMessage: { caption: url } };
+    f.message.key.participant = '333@s.whatsapp.net';
+    f.message.key.participantAlt = sender;
+    f.profile.attrs.join_time = String((now - 60) * 1000);
+    await f.run();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+});
+it.each([72 * 3600, 72 * 3600 + 1, -300, NaN])(
+    'skips old or unknown Community joins (%s)',
+    async (age) => {
+        const f = fixture(age);
+        f.user.attrs.join_time = String(now - 10);
+        await f.run();
+        expect(f.sendMessage).not.toHaveBeenCalled();
+    },
+);
+it('skips quoted content, ordinary messages, history, self and other groups before any network lookup', async () => {
+    const f = fixture();
+    const m = f.message;
+    await f.handle({ type: 'append', messages: [m] });
+    await f.handle({ type: 'notify', requestId: 'history', messages: [m] });
+    await f.handle({
+        type: 'notify',
+        messages: [
+            { ...m, messageTimestamp: now - 600 },
+            { ...m, key: { ...m.key, remoteJid: '999@g.us' } },
+            { ...m, key: { ...m.key, fromMe: true } },
+            { ...m, message: { conversation: 'Can someone help with coursework?' } },
+            {
+                ...m,
+                message: {
+                    extendedTextMessage: {
+                        text: 'Is this spam?',
+                        contextInfo: { quotedMessage: { conversation: url } },
+                    },
+                },
+            },
+        ],
+    });
+    expect(f.query).not.toHaveBeenCalled();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+});
+it('leaves messages alone without verified roles, identity, membership or parent', async () => {
+    for (const field of ['user', 'profile', 'bot', 'missing', 'other', 'unknown', 'failure']) {
+        const f = fixture();
+        if (field === 'user' || field === 'profile') f[field].attrs.type = 'admin';
+        if (field === 'bot') delete f.bot.attrs.type;
+        if (field === 'missing') delete f.profile.attrs.join_time;
+        if (field === 'other') (f.chat.content as BinaryNode[])[0].attrs.jid = '000@g.us';
+        if (field === 'unknown') f.message.key.participant = '444@lid';
+        if (field === 'failure') f.query.mockRejectedValueOnce(Error('mock'));
+        await f.run();
+        expect(f.sendMessage).not.toHaveBeenCalled();
+    }
+});
+
+it('does not use an unrelated alternate identity to establish recent membership', async () => {
+    const f = fixture();
+    f.message.key.participantAlt = '777@lid';
+    f.profile.attrs.jid = '777@lid';
+    await f.run();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+});

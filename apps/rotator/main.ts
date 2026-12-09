@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import pino from 'pino';
+import { moderator } from './moderation';
 import { openStore } from './store';
 import { reconcile } from './engine';
 import { requireCode } from '../shared';
@@ -145,6 +146,8 @@ async function run() {
                 }
                 process.exit(0);
             }
+            const general = process.env.SPAM_DELETE_GENERAL_JID;
+            if (general) sock.ev.on('messages.upsert', moderator(sock, jid, general));
             let sync = 0,
                 beat = 0;
             while (!closed) {
