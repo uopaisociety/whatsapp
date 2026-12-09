@@ -37,6 +37,7 @@ function prepare(sql: string) {
 beforeEach(() => {
     db = new DatabaseSync(':memory:');
     db.exec(readFileSync('apps/worker/migrations/0001.sql', 'utf8'));
+    db.exec(readFileSync('apps/worker/migrations/0002_mail.sql', 'utf8'));
     env = {
         DB: {
             prepare,
@@ -208,4 +209,68 @@ it('allows 300 students behind one gateway while throttling one repeated session
     for (const [, options] of vi.mocked(fetch).mock.calls)
         expect((options?.body as URLSearchParams).get('remoteip')).toBe(ip);
     expect(db.prepare("select count from metrics where event='limited'").get()?.count).toBe(1);
+});
+
+async function mail(path: string, body: Record<string, string>, origin = 'https://' + host) {
+    return send(
+        new Request('https://worker.test/' + path, {
+            method: 'POST',
+            headers: { origin, 'cf-connecting-ip': ip },
+            body: new URLSearchParams(body),
+        }),
+    );
+}
+async function setupMail() {
+    await send(await signed(active()));
+    env.MAIL_KEY = 'x'.repeat(64);
+    env.MAIL_URL = 'https://script.google.com/mock';
+    vi.mocked(fetch).mockImplementation(async () => new Response('sent'));
+}
+it('sends only to allowed addresses and consumes the link exactly once using the latest invite', async () => {
+    await setupMail();
+    for (const email of [
+        'a@port.ac.uk.evil',
+        'a@notport.ac.uk',
+        'a@myport.ac.uk,b@port.ac.uk',
+        'a+b@port.ac.uk',
+        'a@port.ac.uk\nBcc:x@port.ac.uk',
+    ])
+        expect((await mail('email', { email })).status).toBe(400);
+    expect((await mail('email', { email: 'a@port.ac.uk' }, 'https://evil.test')).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    const res = await mail('email', { email: 'Student@MYPORT.ac.uk' });
+    expect(res.status).toBe(202);
+    const { to, token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(to).toBe('student@myport.ac.uk');
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(await res.text()).toBe('{}');
+    const rows = JSON.stringify(db.prepare('select * from mail_links').all());
+    for (const value of [to, token, ip]) expect(rows).not.toContain(value);
+    expect((await send(new Request('https://worker.test/redeem'))).status).toBe(404);
+    await send(await signed({ ...active(), code: 'B'.repeat(22) }, 100));
+    const results = await Promise.all([mail('redeem', { token }), mail('redeem', { token })]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 410]);
+    expect(await results.find((r) => r.ok)!.json()).toEqual({
+        url: 'https://chat.whatsapp.com/' + 'B'.repeat(22),
+    });
+});
+it('expires links, limits repeated mail and allows another student on the same gateway', async () => {
+    await setupMail();
+    const email = 's@port.ac.uk';
+    expect((await mail('email', { email })).status).toBe(202);
+    const { token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect((await mail('email', { email })).status).toBe(429);
+    db.exec('UPDATE mail_links SET issued=issued-901000');
+    expect((await mail('redeem', { token })).status).toBe(410);
+    for (const status of [202, 202, 429]) {
+        expect((await mail('email', { email })).status).toBe(status);
+        db.exec('UPDATE mail_links SET issued=issued-61000');
+    }
+    expect((await mail('email', { email: 'other@myport.ac.uk' })).status).toBe(202);
+});
+it('never forwards the mail secret on a redirect', async () => {
+    await setupMail();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.redirect('https://evil.example/', 302));
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(503);
+    expect(fetch).toHaveBeenCalledOnce();
 });

@@ -6,6 +6,8 @@ export interface Env {
     HOST: string;
     TURNSTILE_SECRET: string;
     SERVICE_KEY: string;
+    MAIL_KEY?: string;
+    MAIL_URL?: string;
     ADMIN_KEY: string;
     DISCORD_WEBHOOK?: string;
 }
@@ -115,6 +117,78 @@ async function join(r: Request, env: Env, ctx: ExecutionContext) {
         headers: { ...headers, location: 'https://chat.whatsapp.com/' + s.code },
     });
 }
+async function emailFallback(r: Request, env: Env, redeem: boolean) {
+    if (r.headers.get('origin') !== 'https://' + env.HOST) return reply(403);
+    const result = (status: number, value: object = {}) =>
+        Response.json(value, {
+            status,
+            headers: {
+                ...headers,
+                'access-control-allow-origin': 'https://' + env.HOST,
+                vary: 'Origin',
+            },
+        });
+    const ip = r.headers.get('cf-connecting-ip');
+    const key = env.MAIL_KEY;
+    if (!ip || !key || !env.MAIL_URL) return result(503);
+    if (!r.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
+        return result(415);
+    if (!(await env.LIMIT.limit({ key: 'mail:' + ip })).success) return result(429);
+    const form = new URLSearchParams(await bounded(r));
+    const now = Date.now();
+    const current = await state(env);
+    if (!current || stale(current)) return result(503);
+    if (redeem) {
+        const token = form.get('token') || '';
+        if (!/^[0-9a-f]{64}$/.test(token)) return result(410);
+        const used = await env.DB.prepare(
+            'UPDATE mail_links SET used=1 WHERE digest=? AND used=0 AND issued>?',
+        )
+            .bind(await sign(key, 'token:' + token), now - 900000)
+            .run();
+        if (!used.meta.changes) return result(410);
+        return result(200, { url: 'https://chat.whatsapp.com/' + current.code });
+    }
+    const to = (form.get('email') || '').trim().toLowerCase();
+    if (
+        !/^[a-z0-9][a-z0-9._-]{0,63}@(myport|port)\.ac\.uk$/.test(to) ||
+        to.includes('..') ||
+        to.includes('.@')
+    )
+        return result(400);
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+        b.toString(16).padStart(2, '0'),
+    ).join('');
+    const recipient = await sign(key, 'mail:' + to);
+    const gateway = await sign(key, 'gateway:' + ip);
+    const digest = await sign(key, 'token:' + token);
+    // Reserve before sending. One statement keeps simultaneous requests within budget.
+    const reservation = await env.DB.prepare(
+        'INSERT INTO mail_links(digest,recipient,gateway,issued) SELECT ?,?,?,? WHERE ' +
+            'NOT EXISTS(SELECT 1 FROM mail_links WHERE recipient=? AND issued>?-60000) AND ' +
+            '(SELECT count(*) FROM mail_links WHERE recipient=? AND issued>?-3600000)<3 AND ' +
+            '(SELECT count(*) FROM mail_links WHERE gateway=? AND issued>?-600000)<100 AND ' +
+            '(SELECT count(*) FROM mail_links WHERE issued>?-86400000)<300',
+    )
+        .bind(digest, recipient, gateway, now, recipient, now, recipient, now, gateway, now, now)
+        .run();
+    if (!reservation.meta.changes) return result(429);
+    const sent = await fetch(env.MAIL_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key, to, token }),
+        signal: AbortSignal.timeout(20000),
+        redirect: 'manual',
+    });
+    // Apps Script ContentService returns a one-use URL. Never forward credentials.
+    let receipt = sent;
+    if (sent.status === 302 || sent.status === 303) {
+        const url = new URL(sent.headers.get('location') || '');
+        if (url.origin !== 'https://script.googleusercontent.com') return result(503);
+        receipt = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(6000) });
+    }
+    return receipt.ok && (await receipt.text()).trim() === 'sent' ? result(202) : result(503);
+}
 async function bounded(r: Request) {
     const reader = r.body?.getReader();
     if (!reader) return '';
@@ -197,6 +271,7 @@ async function internal(r: Request, env: Env, path: string) {
 export async function monitor(env: Env) {
     const now = Date.now();
     await env.DB.batch([
+        env.DB.prepare('DELETE FROM mail_links WHERE issued<?').bind(now - day),
         env.DB.prepare('DELETE FROM receipts WHERE stamp<?').bind(now - 300000),
         env.DB.prepare("DELETE FROM metrics WHERE day<date('now','-90 days')"),
         env.DB.prepare('DELETE FROM rotations WHERE version<?').bind(now - 90 * day),
@@ -225,6 +300,8 @@ export default {
     async fetch(r: Request, env: Env, ctx: ExecutionContext) {
         const path = new URL(r.url).pathname;
         try {
+            if (r.method === 'POST' && (path === '/email' || path === '/redeem'))
+                return await emailFallback(r, env, path === '/redeem');
             if (path === '/join' && r.method === 'POST') return await join(r, env, ctx);
             if (path === '/health' && r.method === 'GET') {
                 const s = await state(env);
