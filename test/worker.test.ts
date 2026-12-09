@@ -274,3 +274,15 @@ it('never forwards the mail secret on a redirect', async () => {
     expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(503);
     expect(fetch).toHaveBeenCalledOnce();
 });
+
+it('reads Google’s one-use receipt with a separate credential-free GET', async () => {
+    await setupMail();
+    vi.mocked(fetch).mockResolvedValueOnce(
+        Response.redirect('https://script.googleusercontent.com/macros/echo', 302),
+    );
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(202);
+    const [url, opts] = vi.mocked(fetch).mock.calls[1];
+    expect(url).toBe('https://script.googleusercontent.com/macros/echo');
+    expect(opts?.body).toBeUndefined();
+    expect(opts?.redirect).toBe('manual');
+});

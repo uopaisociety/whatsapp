@@ -173,10 +173,15 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
         .bind(digest, recipient, gateway, now, recipient, now, recipient, now, gateway, now, now)
         .run();
     if (!reservation.meta.changes) return result(429);
-    const sent = await fetch(env.MAIL_URL, {
+    return (await mailReceipt(env.MAIL_URL, JSON.stringify({ key, to, token }))) === 'sent'
+        ? result(202)
+        : result(503);
+}
+async function mailReceipt(endpoint: string, body: string) {
+    const sent = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key, to, token }),
+        body,
         signal: AbortSignal.timeout(20000),
         redirect: 'manual',
     });
@@ -184,10 +189,13 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     let receipt = sent;
     if (sent.status === 302 || sent.status === 303) {
         const url = new URL(sent.headers.get('location') || '');
-        if (url.origin !== 'https://script.googleusercontent.com') return result(503);
-        receipt = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(6000) });
+        if (url.origin !== 'https://script.googleusercontent.com') return 'invalid';
+        receipt = await fetch(url.toString(), {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(6000),
+        });
     }
-    return receipt.ok && (await receipt.text()).trim() === 'sent' ? result(202) : result(503);
+    return receipt.ok ? (await receipt.text()).trim() : 'failed';
 }
 async function bounded(r: Request) {
     const reader = r.body?.getReader();
@@ -207,7 +215,8 @@ async function bounded(r: Request) {
     }
 }
 async function internal(r: Request, env: Env, path: string) {
-    const stats = path === '/internal/stats';
+    const checkMail = path === '/internal/mail-check';
+    const stats = path === '/internal/stats' || checkMail;
     const stamp = r.headers.get('x-time') || '',
         nonce = r.headers.get('x-nonce') || '',
         sig = r.headers.get('x-signature') || '';
@@ -230,6 +239,10 @@ async function internal(r: Request, env: Env, path: string) {
         .bind(nonce, +stamp)
         .run();
     if (!receipt.meta.changes) return reply(409);
+    if (checkMail) {
+        const ready = !!env.MAIL_URL && (await mailReceipt(env.MAIL_URL, '{}')) === 'denied';
+        return reply(ready ? 200 : 503, { ready });
+    }
     if (stats) {
         const s = await state(env);
         return reply(200, {
@@ -312,6 +325,7 @@ export default {
                     'PUT /internal/invite',
                     'POST /internal/heartbeat',
                     'GET /internal/stats',
+                    'GET /internal/mail-check',
                 ].includes(r.method + ' ' + path)
             )
                 return await internal(r, env, path);
