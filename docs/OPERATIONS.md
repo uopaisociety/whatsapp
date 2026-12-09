@@ -6,7 +6,7 @@ Use only the **AI Society UoP** Cloudflare account specified in the Worker confi
 
 Worker bindings include DB, LIMIT (60 requests per minute per IP at the edge), HOST, TURNSTILE_SECRET, SERVICE_KEY and ADMIN_KEY. The last three are secrets. Generate two independent random 32-byte signing keys and store them as hex. The service receives only SERVICE_KEY. A trusted operator uses ADMIN_KEY for aggregate stats. Configure DISCORD_WEBHOOK as an optional Worker secret for alerts. Without it, the five-minute cron performs retention cleanup only. No alerts are sent until configured.
 
-Use the manual Worker workflow with a Society-scoped CLOUDFLARE_API_TOKEN in the protected society-cloudflare environment. Restrict deployment environments to main and reviewers. Provision secrets separately. Do not run migrations against any other account. The Pages workflow requires GitHub Pages configured for Actions and a ready Worker. Publishing is a separate manual step after acceptance.
+Use the manual Worker workflow with a Society-scoped CLOUDFLARE_API_TOKEN in the protected society-cloudflare environment. Restrict deployment environments to main and reviewers. Provision secrets separately. Do not run migrations against any other account. The [organisation website](https://github.com/uopaisociety/uopaisociety.github.io) owns the Pages deployment. The published fallback offers email and UPSU membership while the Worker is offline.
 
 ## Linux service
 
@@ -31,7 +31,7 @@ Record the old test link privately and keep a second test phone available to che
 
 Only after the live acceptance checks and committee approval, clear TEST_COMMUNITY_JID, set COMMUNITY_JID to the real parent and run inspect again. Set ENABLE_ROTATION to that exact production ID. Create /etc/aisociety-join/rotation.enabled as root and run `sudo systemctl enable --now aisociety-join`. Check logs with `journalctl -u aisociety-join` and check the health URL. Verify the current invite is appropriate to publish. A leaked initial invite should be reset with approval before rollout.
 
-Run the Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
+After confirming readiness, run the website repository’s Pages workflow and test on a phone. Replace every public WhatsApp link and QR with https://uopaisociety.github.io/join/. Old printed WhatsApp QRs cannot be redirected once revoked. The service will not automatically remove existing members or control separate subgroup links.
 
 ## Recovery and monitoring
 

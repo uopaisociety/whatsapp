@@ -1,6 +1,6 @@
-# AI Society Join
+# AI Society WhatsApp
 
-A low-friction route into the University of Portsmouth AI Society WhatsApp Community. The permanent entry point is [GitHub Pages](https://uopaisociety.github.io/join/) once published. The page contains no WhatsApp invite.
+A low-friction route into the University of Portsmouth AI Society WhatsApp Community. The permanent entry point is [GitHub Pages](https://uopaisociety.github.io/join/) in the [website repository](https://github.com/uopaisociety/uopaisociety.github.io). The page contains no WhatsApp invite.
 
 ## How it works
 
@@ -18,11 +18,8 @@ Use Node 22.22.1 and pnpm 10.28.2. The production site key and Worker origin are
 ~~~sh
 pnpm install --frozen-lockfile
 pnpm check
-pnpm exec playwright install chromium
-pnpm exec playwright test
-pnpm dev
 ~~~
 
-The dev page defaults to offline. Browser tests use a simulated widget and intercepted POST. Unit tests run against local SQLite and simulated WhatsApp responses. No live reset is part of CI. To use an installed Chrome set CHROME_CHANNEL=chrome. For local D1 run `pnpm exec wrangler d1 migrations apply uopaisociety-join --local --config apps/worker/wrangler.jsonc` before `pnpm worker`.
+The website repository owns the browser tests. Unit tests run against local SQLite and simulated WhatsApp responses. No live reset is part of CI. For local D1 run `pnpm exec wrangler d1 migrations apply uopaisociety-join --local --config apps/worker/wrangler.jsonc` before `pnpm worker`.
 
 See [operations](docs/OPERATIONS.md) for pairing, approval gates, deployment and incident recovery.

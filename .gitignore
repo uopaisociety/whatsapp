@@ -15,4 +15,3 @@ playwright-report/
 *.tgz
 *.zip
 *.local
-!apps/web/.env.production

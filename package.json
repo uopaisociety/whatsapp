@@ -1,5 +1,5 @@
 {
-    "name": "ai-society-join",
+    "name": "ai-society-whatsapp",
     "private": true,
     "type": "module",
     "packageManager": "pnpm@10.28.2",
@@ -7,13 +7,11 @@
         "node": ">=22.19"
     },
     "scripts": {
-        "build": "vite build apps/web --base=./",
-        "dev": "vite apps/web",
         "test": "vitest run test",
-        "check": "tsc --noEmit && pnpm test && pnpm build",
+        "check": "tsc --noEmit && pnpm test",
         "rotator": "tsx apps/rotator/main.ts",
         "worker": "wrangler dev --config apps/worker/wrangler.jsonc",
-        "format": "prettier --write apps test e2e"
+        "format": "prettier --write apps test"
     },
     "dependencies": {
         "baileys": "7.1.1",
@@ -27,12 +25,9 @@
         "@types/node": "^22.19.0",
         "@types/qrcode": "^1.5.5",
         "typescript": "~5.9.3",
-        "vite": "^7.3.0",
         "vitest": "^4.0.0",
         "wrangler": "^4.0.0",
-        "prettier": "^3.6.0",
-        "@playwright/test": "^1.56.0",
-        "@fontsource-variable/space-grotesk": "^5.2.0"
+        "prettier": "^3.6.0"
     },
     "pnpm": {
         "onlyBuiltDependencies": [
