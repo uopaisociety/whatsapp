@@ -192,3 +192,28 @@ it('does not remove when the deletion request fails', async () => {
     expect(f.sendMessage).toHaveBeenCalledOnce();
     expect(f.review.update).toHaveBeenCalledWith(expect.objectContaining({ removal: 'Skipped' }));
 });
+it('runs initial lookups together and sends deletion before removal checks', async () => {
+    const f = fixture();
+    const run = f.run();
+    expect(f.query).toHaveBeenCalledTimes(2);
+    await run;
+    expect(f.review.record.mock.invocationCallOrder[0]).toBeLessThan(
+        f.sendMessage.mock.invocationCallOrder[0],
+    );
+    expect(f.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(
+        f.query.mock.invocationCallOrder[2],
+    );
+    expect(f.query.mock.invocationCallOrder[3]).toBeLessThan(f.remove.mock.invocationCallOrder[0]);
+});
+it('protects a newly promoted admin during the post-deletion recheck', async () => {
+    const f = fixture();
+    f.sendMessage.mockImplementationOnce(async () => {
+        f.profile.attrs.type = 'admin';
+        return { key: { id: 'del' } };
+    });
+    await f.run();
+    expect(f.remove).not.toHaveBeenCalled();
+    expect(f.review.update).toHaveBeenCalledWith(
+        expect.objectContaining({ deletion: 'Deletion requested', removal: 'Skipped' }),
+    );
+});

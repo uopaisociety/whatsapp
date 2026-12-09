@@ -1,3 +1,4 @@
+import { openOutbox } from './outbox';
 import { makeWASocket, DisconnectReason, jidNormalizedUser, type WASocket } from 'baileys';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -63,6 +64,10 @@ async function run() {
         process.exitCode = 2;
         return;
     }
+    const general = process.env.SPAM_DELETE_GENERAL_JID;
+    const remote = daemon && general && reviewConfig(process.env);
+    const queue = remote ? openOutbox(resolve(dir, 'moderation.sqlite'), remote) : undefined;
+    if (queue) setInterval(() => void queue.drain(), 1000).unref();
     let force = false;
     if (daemon)
         process.on('SIGUSR2', () => {
@@ -147,11 +152,11 @@ async function run() {
                 }
                 process.exit(0);
             }
-            const general = process.env.SPAM_DELETE_GENERAL_JID;
-            const review = reviewConfig(process.env);
-            if (general && review) {
-                sock.ev.on('messages.upsert', moderator(sock, jid, general, review));
-                console.info('General moderation enabled with spreadsheet-only reporting.');
+            if (general && queue) {
+                sock.ev.on('messages.upsert', moderator(sock, jid, general, queue.review));
+                console.info(
+                    'General moderation enabled with local evidence queue and background Sheet sync.',
+                );
             } else if (general)
                 console.warn('Moderation disabled: incomplete review configuration.');
             let sync = 0,

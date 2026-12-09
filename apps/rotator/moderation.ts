@@ -69,7 +69,11 @@ export function moderator(
     enabledAt = Math.floor(Date.now() / 1000),
 ) {
     const seen = new Set<string>();
-    return async ({ messages, type, requestId }: BaileysEventMap['messages.upsert']) => {
+    return async function handle({
+        messages,
+        type,
+        requestId,
+    }: BaileysEventMap['messages.upsert']): Promise<void> {
         if (
             type !== 'notify' ||
             requestId ||
@@ -77,7 +81,15 @@ export function moderator(
             !/^\d+(-\d+)?@g\.us$/.test(general)
         )
             return;
+        if (messages.length > 1) {
+            for (let i = 0; i < messages.length; i += 8)
+                await Promise.all(
+                    messages.slice(i, i + 8).map((msg) => handle({ messages: [msg], type })),
+                );
+            return;
+        }
         for (const msg of messages) {
+            const received = performance.now();
             const { key } = msg;
             if (
                 key.remoteJid !== general ||
@@ -110,7 +122,10 @@ export function moderator(
                     .filter(Boolean)
                     .map((x) => jidNormalizedUser(x!));
                 if (sender.some((id) => own.includes(id))) continue;
-                const chat = await metadata(sock, general);
+                const [chat, community] = await Promise.all([
+                    metadata(sock, general),
+                    metadata(sock, parent),
+                ]);
                 if (
                     !chat ||
                     getBinaryNodeChild(chat, 'linked_parent')?.attrs.jid !== parent ||
@@ -118,7 +133,7 @@ export function moderator(
                     getBinaryNodeChild(chat, 'default_sub_group')
                 )
                     continue;
-                const community = await metadata(sock, parent);
+
                 if (!community || !getBinaryNodeChild(community, 'parent')) continue;
                 const member = (group: typeof chat, ids: string[]) => {
                     const matches = getBinaryNodeChildren(group, 'participant').filter(
@@ -192,9 +207,22 @@ export function moderator(
                     removal: 'Skipped',
                 };
                 try {
-                    // Permissions and membership may change while the evidence is being saved.
-                    const latest = await metadata(sock, parent);
-                    const live = await metadata(sock, general);
+                    if (
+                        profile.type ||
+                        user.type ||
+                        Math.floor(Date.now() / 1000) - joined >= windowSeconds
+                    )
+                        throw Error('No longer eligible');
+                    const elapsed = Math.round(performance.now() - received);
+                    const deleted = await sock.sendMessage(general, { delete: key });
+                    if (!deleted?.key?.id) throw Error('Deletion not submitted');
+                    outcome.deletion = 'Deletion requested';
+                    console.info('Moderation receive-to-delete request ms', elapsed);
+                    // Recheck current roles and membership before removing anyone.
+                    const [latest, live] = await Promise.all([
+                        metadata(sock, parent),
+                        metadata(sock, general),
+                    ]);
                     const person = latest && member(latest, sender);
                     const participant = live && member(live, sender);
                     if (
@@ -215,9 +243,7 @@ export function moderator(
                         Math.floor(Date.now() / 1000) - joined >= windowSeconds
                     )
                         throw Error('Membership changed');
-                    const deleted = await sock.sendMessage(general, { delete: key });
-                    if (!deleted?.key?.id) throw Error('Deletion not submitted');
-                    outcome.deletion = 'Deletion requested';
+
                     outcome.removal = 'Removal unconfirmed';
                     const results = await sock.communityParticipantsUpdate(
                         parent,
