@@ -133,7 +133,8 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     if (!ip || !key || !env.MAIL_URL) return result(503);
     if (!r.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
         return result(415);
-    if (!(await env.LIMIT.limit({ key: 'mail:' + ip })).success) return result(429);
+    if (!(await env.LIMIT.limit({ key: (redeem ? 'redeem:' : 'mail:') + ip })).success)
+        return result(429);
     const form = new URLSearchParams(await bounded(r));
     const now = Date.now();
     const current = await state(env);
@@ -166,11 +167,27 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     const reservation = await env.DB.prepare(
         'INSERT INTO mail_links(digest,recipient,gateway,issued) SELECT ?,?,?,? WHERE ' +
             'NOT EXISTS(SELECT 1 FROM mail_links WHERE recipient=? AND issued>?-60000) AND ' +
-            '(SELECT count(*) FROM mail_links WHERE recipient=? AND issued>?-3600000)<3 AND ' +
+            '(SELECT count(*) FROM mail_links WHERE recipient=? AND issued>?-3600000)<2 AND ' +
             '(SELECT count(*) FROM mail_links WHERE gateway=? AND issued>?-600000)<100 AND ' +
-            '(SELECT count(*) FROM mail_links WHERE issued>?-86400000)<300',
+            '(SELECT count(*) FROM mail_links WHERE issued>?-86400000)<50 AND ' +
+            // A burst ends at its last accepted request. Rejections cannot extend the pause.
+            'NOT EXISTS (SELECT 1 FROM mail_links last WHERE last.issued>?-900000 AND ' +
+            '(SELECT count(*) FROM mail_links prior WHERE prior.issued BETWEEN last.issued-120000 AND last.issued)>=10)',
     )
-        .bind(digest, recipient, gateway, now, recipient, now, recipient, now, gateway, now, now)
+        .bind(
+            digest,
+            recipient,
+            gateway,
+            now,
+            recipient,
+            now,
+            recipient,
+            now,
+            gateway,
+            now,
+            now,
+            now,
+        )
         .run();
     if (!reservation.meta.changes) return result(429);
     return (await mailReceipt(env.MAIL_URL, JSON.stringify({ key, to, token }))) === 'sent'

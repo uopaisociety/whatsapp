@@ -262,7 +262,7 @@ it('expires links, limits repeated mail and allows another student on the same g
     expect((await mail('email', { email })).status).toBe(429);
     db.exec('UPDATE mail_links SET issued=issued-901000');
     expect((await mail('redeem', { token })).status).toBe(410);
-    for (const status of [202, 202, 429]) {
+    for (const status of [202, 429]) {
         expect((await mail('email', { email })).status).toBe(status);
         db.exec('UPDATE mail_links SET issued=issued-61000');
     }
@@ -285,4 +285,58 @@ it('reads Google’s one-use receipt with a separate credential-free GET', async
     expect(url).toBe('https://script.googleusercontent.com/macros/echo');
     expect(opts?.body).toBeUndefined();
     expect(opts?.redirect).toBe('manual');
+});
+it('pauses new mail after a burst without blocking redemption or normal joins', async () => {
+    await setupMail();
+    const burst = await Promise.all(
+        Array.from({ length: 24 }, (_, i) =>
+            mail('email', { email: 'student' + i + '@myport.ac.uk' }),
+        ),
+    );
+    expect(burst.filter((r) => r.status === 202)).toHaveLength(10);
+    expect(burst.filter((r) => r.status === 429)).toHaveLength(14);
+    expect(fetch).toHaveBeenCalledTimes(10);
+    const { token } = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    env.LIMIT.limit = async ({ key }) => ({ success: key !== 'mail:' + ip });
+    expect((await mail('redeem', { token })).status).toBe(200);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(valid()));
+    expect((await join()).headers.get('location')).toBe('https://chat.whatsapp.com/' + invite);
+    env.LIMIT.limit = async () => ({ success: true });
+    db.exec('UPDATE mail_links SET issued=issued-840000');
+    expect((await mail('email', { email: 'new@port.ac.uk' })).status).toBe(429);
+    db.exec('UPDATE mail_links SET issued=issued-61000');
+    expect((await mail('email', { email: 'new@port.ac.uk' })).status).toBe(202);
+});
+it('counts a burst across networks, but allows slower traffic from a shared gateway', async () => {
+    await setupMail();
+    const seed = db.prepare('INSERT INTO mail_links VALUES(?,?,?,?,0)');
+    const now = Date.now();
+    for (let i = 0; i < 10; i++) seed.run('t' + i, 'r' + i, 'ip' + i, now - 9000 * i);
+    expect((await mail('email', { email: 'new@port.ac.uk' })).status).toBe(429);
+    db.exec("UPDATE mail_links SET issued=issued-rowid*60000,gateway='shared'");
+    expect((await mail('email', { email: 'new@port.ac.uk' })).status).toBe(202);
+});
+it('reserves the last daily slot once and reopens as requests age out', async () => {
+    await setupMail();
+    const seed = db.prepare('INSERT INTO mail_links VALUES(?,?,?,?,0)');
+    const now = Date.now();
+    for (let i = 1; i <= 49; i++) seed.run('t' + i, 'r' + i, 'shared', now - i * 1200000);
+    const responses = await Promise.all(
+        ['a', 'b'].map((n) => mail('email', { email: n + '@port.ac.uk' })),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([202, 429]);
+    expect(fetch).toHaveBeenCalledOnce();
+    db.prepare('UPDATE mail_links SET issued=? WHERE digest=?').run(now - day - 1, 't49');
+    expect((await mail('email', { email: 'c@port.ac.uk' })).status).toBe(202);
+});
+it('honours the rolling hourly limit even for failed sends and mixed case', async () => {
+    await setupMail();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('failed'));
+    expect((await mail('email', { email: 'S@PORT.AC.UK' })).status).toBe(503);
+    db.exec('UPDATE mail_links SET issued=issued-61000');
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(202);
+    db.exec('UPDATE mail_links SET issued=issued-61000');
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(429);
+    db.exec('UPDATE mail_links SET issued=issued-3490000');
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(202);
 });
