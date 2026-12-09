@@ -41,3 +41,9 @@ After confirming readiness, run the website repository’s Pages workflow and test
 - If logged out, stop the service, unlink the old device from the spare phone, securely quarantine the old session database, and pair again. Do not share QR codes. Recheck admin access and publication state before restarting.
 - The Worker refuses to redirect after 24 hours plus a 30-minute grace period from the last observed code change. WhatsApp itself can keep accepting the old link if the reset failed. A missing heartbeat for 15 minutes or a prolonged outage triggers the optional webhook. Verify with `pnpm rotator stats` from a trusted workstation with the local admin key. Stats omit invitation codes. Rotate signing keys in both locations after suspected disclosure.
 - Nonces expire after five minutes, daily counts and rotation records after 90 days. Verify provider logging settings independently. Never enable request body, credential or invite logging.
+
+## Referral counts
+
+The direct website flow sends an application/json Accept header on the existing form-encoded POST. A valid challenge returns the current WhatsApp URL only to the configured website origin, with caching disabled. Older forms still receive a 303 redirect. Never log the response body.
+
+Signed stats contain daily totals and source buckets for redirect, rejected and unavailable. Example buckets include redirect:instagram and redirect:linktree. Use either total rows or source rows to avoid double counting. Only instagram, linktree, website, upsu, qr and luma are recognised. Missing or unknown values become direct. Values describe verification outcomes and handoffs, not confirmed membership. Blocked scripts, challenge abandonments and rate-limited visits do not count as successful handoffs.

@@ -132,3 +132,33 @@ it('deduplicates alarms and reports recovery', async () => {
     await monitor(env);
     expect(fetch).toHaveBeenCalledTimes(2);
 });
+it('returns a protected URL only to the website and attributes successful referrals', async () => {
+    await send(await signed(active()));
+    const request = (ref: string, origin = 'https://' + host) =>
+        new Request('https://worker.test/join', {
+            method: 'POST',
+            headers: { origin, accept: 'application/json' },
+            body: new URLSearchParams({ 'cf-turnstile-response': 'test', ref }),
+        });
+    expect((await send(request('instagram', 'https://attacker.example'))).status).toBe(403);
+    const res = await send(request('instagram'));
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://' + host);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ url: 'https://chat.whatsapp.com/' + invite });
+    await send(request('linktree'));
+    await send(request('private-input'));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: false }));
+    const blocked = await send(request('instagram'));
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toEqual({ error: 'verify' });
+    const rows = db.prepare('select event,count from metrics').all();
+    const totals = Object.fromEntries(rows.map((row) => [row.event, row.count]));
+    expect(totals).toEqual({
+        'redirect:instagram': 1,
+        'redirect:linktree': 1,
+        'redirect:direct': 1,
+        redirect: 3,
+        'rejected:instagram': 1,
+        rejected: 1,
+    });
+});

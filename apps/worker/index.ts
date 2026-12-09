@@ -39,32 +39,52 @@ async function metric(env: Env, event: string) {
         .bind(event)
         .run();
 }
+const sources = new Set(['instagram', 'linktree', 'upsu', 'luma', 'qr', 'website']);
 async function join(r: Request, env: Env, ctx: ExecutionContext) {
-    const track = (event: string) => ctx.waitUntil(metric(env, event).catch(() => {}));
     if (r.headers.get('origin') !== 'https://' + env.HOST) return reply(403);
+    const json = r.headers.get('accept') === 'application/json';
+    const resultHeaders = {
+        ...headers,
+        'access-control-allow-origin': 'https://' + env.HOST,
+        vary: 'Origin, Accept',
+    };
+    const fail = (error: string, status: number) =>
+        json ? Response.json({ error }, { headers: resultHeaders, status }) : back(env, error);
     if (!(await env.LIMIT.limit({ key: r.headers.get('cf-connecting-ip') || 'unknown' })).success)
-        return back(env, 'busy');
+        return fail('busy', 429);
     if (!r.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
         return reply(415);
-    const token = new URLSearchParams(await bounded(r)).get('cf-turnstile-response');
-    if (!token || token.length > 2048 || !env.TURNSTILE_SECRET) return back(env, 'verify');
+    const form = new URLSearchParams(await bounded(r));
+    const ref = form.get('ref') || '';
+    const source = sources.has(ref) ? ref : 'direct';
+    const track = (event: string) =>
+        ctx.waitUntil(
+            Promise.all([metric(env, event), metric(env, event + ':' + source)]).catch(() => {}),
+        );
+    const token = form.get('cf-turnstile-response');
+    if (!token || token.length > 2048 || !env.TURNSTILE_SECRET) return fail('verify', 403);
     const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
         method: 'POST',
         body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token }),
         signal: AbortSignal.timeout(8000),
     });
-    if (!verify.ok) return back(env, 'offline');
+    if (!verify.ok) return fail('offline', 503);
     const result = (await verify.json()) as { success: boolean; hostname: string; action: string };
     if (result.success !== true || result.hostname !== env.HOST || result.action !== 'join') {
         track('rejected');
-        return back(env, 'verify');
+        return fail('verify', 403);
     }
     const s = await state(env);
     if (!s || stale(s)) {
         track('unavailable');
-        return back(env, 'offline');
+        return fail('offline', 503);
     }
     track('redirect');
+    if (json)
+        return Response.json(
+            { url: 'https://chat.whatsapp.com/' + s.code },
+            { headers: resultHeaders },
+        );
     return new Response(null, {
         status: 303,
         headers: { ...headers, location: 'https://chat.whatsapp.com/' + s.code },
