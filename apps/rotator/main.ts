@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import pino from 'pino';
+import { reviewConfig } from './review';
 import { moderator } from './moderation';
 import { openStore } from './store';
 import { reconcile } from './engine';
@@ -147,7 +148,12 @@ async function run() {
                 process.exit(0);
             }
             const general = process.env.SPAM_DELETE_GENERAL_JID;
-            if (general) sock.ev.on('messages.upsert', moderator(sock, jid, general));
+            const review = reviewConfig(process.env);
+            if (general && review) {
+                sock.ev.on('messages.upsert', moderator(sock, jid, general, review));
+                console.info('General moderation enabled with private review log.');
+            } else if (general)
+                console.warn('Moderation disabled: incomplete review configuration.');
             let sync = 0,
                 beat = 0;
             while (!closed) {

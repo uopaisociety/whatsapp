@@ -1,3 +1,4 @@
+import type { Review, Action } from './review';
 import { createHash } from 'node:crypto';
 import {
     getBinaryNodeChild,
@@ -18,18 +19,21 @@ const registry = new Set([
     '598cadb4fa8ebc36674f0b30f2820000bdb6b3aec3349c98d2c0a7e89ef7fd6b',
     'f109eae747b38a96629d6bc74b8f79f603c8b8fb8a84031e29724059b1b92131',
 ]);
-export function registered(text: string, hashes: ReadonlySet<string> = registry) {
+function destination(text: string, hashes: ReadonlySet<string> = registry) {
     // Match a complete WhatsApp destination, never a substring of an unrelated URL.
     const links =
         /(?:^|[\s([<{"'“‘*~:：,])(?:https?:\/\/)?(chat\.whatsapp\.com|wa\.link|wa\.me)\/(\+?[a-z0-9_-]+)\/?(?=[?#\s)\]}>"'”’*~]|[.,!:;]+(?:\s|$)|$)/gi;
     for (const match of text.matchAll(links)) {
         const key = match[1].toLowerCase() + '/' + match[2];
-        if (hashes.has(createHash('sha256').update(key).digest('hex'))) return true;
+        if (hashes.has(createHash('sha256').update(key).digest('hex'))) return key;
     }
-    return false;
+    return undefined;
+}
+export function registered(text: string, hashes: ReadonlySet<string> = registry) {
+    return !!destination(text, hashes);
 }
 const windowSeconds = 72 * 3600;
-type Socket = Pick<WASocket, 'user' | 'query' | 'sendMessage'>;
+type Socket = Pick<WASocket, 'user' | 'query' | 'sendMessage' | 'communityParticipantsUpdate'>;
 async function metadata(sock: Socket, id: string) {
     // Baileys groupMetadata drops join_time. Only inspect it for a registry hit.
     const response = await sock.query({
@@ -60,14 +64,18 @@ export function moderator(
     sock: Socket,
     parent: string,
     general: string,
+    review: Review,
     hashes: ReadonlySet<string> = registry,
 ) {
+    const alerts: number[] = [];
     const seen = new Set<string>();
     return async ({ messages, type, requestId }: BaileysEventMap['messages.upsert']) => {
         if (
             type !== 'notify' ||
             requestId ||
             general === parent ||
+            review.chat === general ||
+            review.chat === parent ||
             !/^\d+(-\d+)?@g\.us$/.test(general)
         )
             return;
@@ -86,7 +94,9 @@ export function moderator(
             const now = Math.floor(Date.now() / 1000);
             if (!Number.isSafeInteger(sent) || sent > now + 30 || sent < now - 300) continue;
             try {
-                if (!registered(body(msg), hashes)) continue;
+                const text = body(msg);
+                const matched = destination(text, hashes);
+                if (!matched) continue;
                 seen.add(key.id);
                 if (seen.size > 512) seen.delete(seen.values().next().value!);
                 const own = [sock.user?.id, sock.user?.lid]
@@ -147,8 +157,129 @@ export function moderator(
                     now - joined >= windowSeconds
                 )
                     continue;
-                await sock.sendMessage(general, { delete: key });
-                console.info('General: requested deletion of a registered spam link.');
+                const id = createHash('sha256')
+                    .update([general, key.participant, key.id].join('|'))
+                    .digest('hex')
+                    .slice(0, 16);
+                const phone = [...communityIds, ...generalIds].find((x) =>
+                    /^\d+@s\.whatsapp\.net$/.test(x),
+                );
+                const target = profile.jid;
+                if (
+                    !target ||
+                    !communityIds.includes(jidNormalizedUser(target)) ||
+                    !['admin', 'superadmin'].includes(member(community, own)?.type || '')
+                )
+                    continue;
+                const link = await review.record({
+                    id,
+                    sent,
+                    age: Math.floor((sent - joined) / 60),
+                    sender: phone
+                        ? '+' + phone.split('@')[0]
+                        : 'WhatsApp ID ' + target.split('@')[0],
+                    url: matched,
+                    text,
+                });
+                if (!link) continue;
+                const outcome: Action = {
+                    id,
+                    deletion: 'Deletion unconfirmed',
+                    removal: 'Skipped',
+                };
+                try {
+                    // Permissions and membership may change while the evidence is being saved.
+                    const latest = await metadata(sock, parent);
+                    const live = await metadata(sock, general);
+                    const person = latest && member(latest, sender);
+                    const participant = live && member(live, sender);
+                    if (
+                        !latest ||
+                        !live ||
+                        !getBinaryNodeChild(latest, 'parent') ||
+                        getBinaryNodeChild(live, 'linked_parent')?.attrs.jid !== parent ||
+                        !person ||
+                        person.type ||
+                        person.jid !== target ||
+                        person.join_time !== profile.join_time ||
+                        !participant ||
+                        participant.type ||
+                        participant.jid !== user.jid ||
+                        ![live, latest].every((g) =>
+                            ['admin', 'superadmin'].includes(member(g, own)?.type || ''),
+                        ) ||
+                        Math.floor(Date.now() / 1000) - joined >= windowSeconds
+                    )
+                        throw Error('Membership changed');
+                    const deleted = await sock.sendMessage(general, { delete: key });
+                    if (!deleted?.key?.id) throw Error('Deletion not submitted');
+                    outcome.deletion = 'Deletion requested';
+                    outcome.removal = 'Removal unconfirmed';
+                    const results = await sock.communityParticipantsUpdate(
+                        parent,
+                        [target],
+                        'remove',
+                    );
+                    if (
+                        results.some(
+                            (r) =>
+                                r.status === '200' &&
+                                r.jid &&
+                                communityIds.includes(jidNormalizedUser(r.jid)),
+                        )
+                    )
+                        outcome.removal = 'Removed';
+                } catch {
+                    console.warn('Moderation action incomplete', id);
+                }
+                let logged = true;
+                try {
+                    await review.update(outcome);
+                } catch {
+                    logged = false;
+                    console.warn('Review update failed', id);
+                }
+                const room = await metadata(sock, review.chat);
+                if (
+                    !room ||
+                    getBinaryNodeChild(room, 'linked_parent')?.attrs.jid !== parent ||
+                    getBinaryNodeChild(room, 'default_sub_group') ||
+                    room.attrs.subject !== 'Spam registry' ||
+                    !member(room, own)
+                )
+                    continue;
+                const roster = getBinaryNodeChildren(room, 'participant')
+                    .map((p) => p.attrs.jid)
+                    .sort()
+                    .join('|');
+                if (createHash('sha256').update(roster).digest('hex') !== review.roster) {
+                    console.warn('Review room membership changed');
+                    continue;
+                }
+                const at = Date.now();
+                while (alerts.length && alerts[0] <= at - 60000) alerts.shift();
+                if (alerts.length >= 5) {
+                    console.warn('Review alert throttled', id);
+                    continue;
+                }
+                alerts.push(at);
+                const summary =
+                    outcome.removal === 'Removed'
+                        ? 'Member removed from Community'
+                        : outcome.removal === 'Skipped'
+                          ? 'Action skipped • please review'
+                          : 'Removal unconfirmed • please review';
+                await sock.sendMessage(review.chat, {
+                    text:
+                        'General • Spam alert #' +
+                        id +
+                        '\n' +
+                        summary +
+                        (logged ? '' : ' • Log update failed') +
+                        '\n' +
+                        link,
+                    linkPreview: null,
+                });
             } catch {
                 console.warn('General: moderation check or deletion failed.');
             }

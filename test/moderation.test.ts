@@ -20,15 +20,38 @@ function fixture(age = 3600) {
     const profile = node('participant', { jid: sender, join_time: String(now - age) });
     const bot = node('participant', { jid: me, type: 'admin' });
     const chat = node('group', { id: '456' }, [node('linked_parent', { jid: parent }), user, bot]);
-    const community = node('group', { id: parent }, [node('parent'), profile]);
+    const community = node('group', { id: parent }, [node('parent'), profile, bot]);
+    const room = node('group', { id: '789', subject: 'Spam registry' }, [
+        node('linked_parent', { jid: parent }),
+        bot,
+    ]);
+    const review = {
+        chat: '789@g.us',
+        roster: createHash('sha256').update(me).digest('hex'),
+        record: vi.fn(async (): Promise<string | undefined> => 'https://docs.google.com/example'),
+        update: vi.fn(async () => {}),
+    };
+    const remove = vi.fn(async () => [{ status: '200', jid: sender }]);
     const query = vi.fn(async (request: BinaryNode) =>
-        node('iq', {}, [request.attrs.to === general ? chat : community]),
+        node('iq', {}, [
+            request.attrs.to === general
+                ? chat
+                : request.attrs.to === review.chat
+                  ? room
+                  : community,
+        ]),
     );
-    const sendMessage = vi.fn();
+    const sendMessage = vi.fn().mockResolvedValue({ key: { id: 'req' } });
     const handle = moderator(
-        { user: { id: me }, query, sendMessage } as unknown as WASocket,
+        {
+            user: { id: me },
+            query,
+            sendMessage,
+            communityParticipantsUpdate: remove,
+        } as unknown as WASocket,
         parent,
         general,
+        review,
         hashes,
     );
     const message: WAMessage = {
@@ -37,7 +60,7 @@ function fixture(age = 3600) {
         messageTimestamp: now,
     };
     const run = () => handle({ messages: [message], type: 'notify' });
-    return { run, handle, message, chat, profile, user, bot, sendMessage, query };
+    return { review, remove, run, handle, message, chat, profile, user, bot, sendMessage, query };
 }
 it('checks only exact destinations and preserves the case of invite codes', () => {
     expect(registered('See (' + url + '?mode=gi_t).', hashes)).toBe(true);
@@ -56,7 +79,14 @@ it('checks only exact destinations and preserves the case of invite codes', () =
 it('requests only one deletion for the specific key even with repeated notifications', async () => {
     const f = fixture();
     await Promise.all([f.run(), f.run()]);
-    expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(general, { delete: f.message.key });
+    expect(f.sendMessage).toHaveBeenNthCalledWith(1, general, { delete: f.message.key });
+    expect(f.remove).toHaveBeenCalledExactlyOnceWith(parent, [sender], 'remove');
+    expect(f.review.record).toHaveBeenCalledWith(
+        expect.objectContaining({ sender: '+333', text: 'Hello ' + url }),
+    );
+    expect(f.sendMessage).toHaveBeenCalledTimes(2);
+    expect(f.sendMessage.mock.calls[1][1].text).not.toContain(url);
+    expect(f.sendMessage.mock.calls[1][1].text).not.toContain('+333');
 });
 it('recognises own captions and phone number aliases', async () => {
     const f = fixture();
@@ -65,7 +95,7 @@ it('recognises own captions and phone number aliases', async () => {
     f.message.key.participantAlt = sender;
     f.profile.attrs.join_time = String((now - 60) * 1000);
     await f.run();
-    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.sendMessage).toHaveBeenCalledTimes(2);
 });
 it.each([72 * 3600, 72 * 3600 + 1, -300, NaN])(
     'skips old or unknown Community joins (%s)',
@@ -122,4 +152,12 @@ it('does not use an unrelated alternate identity to establish recent membership'
     f.profile.attrs.jid = '777@lid';
     await f.run();
     expect(f.sendMessage).not.toHaveBeenCalled();
+});
+
+it('takes no action without a private receipt', async () => {
+    const f = fixture();
+    f.review.record.mockRejectedValueOnce(Error());
+    await f.run();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
 });
