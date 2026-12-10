@@ -17,15 +17,22 @@ playwright-report/
 *.local
 
 # Private deployment files, invite state, campaign data and mailbox credentials
-service.env
+*.env
 *.pem
 *.key
 *.ppk
 creds.json
 campaigns.json
-societies.private.json
+*.private.json
+private/
+backups/
+.clasp.json
 .clasprc.json
 *.sqlite-*
 *.db-*
 *.tar
+*.tar.gz
+*.sql.gz
+*.p12
+*.pfx
 *.bak

@@ -147,7 +147,7 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
         });
     const ip = r.headers.get('cf-connecting-ip');
     const key = env.MAIL_KEY;
-    if (!ip || !key || !env.MAIL_URL) return result(503);
+    if (!ip || !key || !env.MAIL_URL || (!redeem && !mailEndpoint(env.MAIL_URL))) return result(503);
     if (!r.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
         return result(415);
     if (!(await env.LIMIT.limit({ key: (redeem ? 'redeem:' : 'mail:') + ip })).success)
@@ -219,7 +219,11 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
         ? result(202)
         : result(503);
 }
+function mailEndpoint(endpoint: string) {
+    return /^https:\/\/script\.google\.com\/(?:macros\/s|a\/macros\/[a-zA-Z0-9.-]+\/s)\/[\w-]+\/exec$/.test(endpoint);
+}
 async function mailReceipt(endpoint: string, body: string) {
+    if (!mailEndpoint(endpoint)) return 'invalid';
     const sent = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -231,15 +235,15 @@ async function mailReceipt(endpoint: string, body: string) {
     let receipt = sent;
     if (sent.status === 302 || sent.status === 303) {
         const url = new URL(sent.headers.get('location') || '');
-        if (url.origin !== 'https://script.googleusercontent.com') return 'invalid';
+        if (url.origin !== 'https://script.googleusercontent.com' || url.username || url.password) return 'invalid';
         receipt = await fetch(url.toString(), {
             redirect: 'manual',
             signal: AbortSignal.timeout(6000),
         });
     }
-    return receipt.ok ? (await receipt.text()).trim() : 'failed';
+    return receipt.ok ? (await bounded(receipt)).trim() : 'failed';
 }
-async function bounded(r: Request) {
+async function bounded(r: Request | Response) {
     const reader = r.body?.getReader();
     if (!reader) return '';
     let length = 0,

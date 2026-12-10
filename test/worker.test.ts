@@ -229,7 +229,7 @@ async function setupMail() {
     await send(await signed(active()));
     env.MAIL_HMAC = 'b'.repeat(64);
     env.MAIL_KEY = 'x'.repeat(64);
-    env.MAIL_URL = 'https://script.google.com/mock';
+    env.MAIL_URL = 'https://script.google.com/macros/s/test/exec';
     vi.mocked(fetch).mockImplementation(async () => new Response('sent'));
 }
 it('switches policy on existing tabs, waits for both authenticated reset receipts, and invalidates old email tokens',async()=>{
@@ -315,6 +315,17 @@ it('expires links, limits repeated mail and allows another student on the same g
         db.exec('UPDATE mail_links SET issued=issued-61000');
     }
     expect((await mail('email', { email: 'other@myport.ac.uk' })).status).toBe(202);
+});
+it('rejects a misconfigured mail destination before reserving quota or sending student data', async () => {
+    await setupMail();
+    for (const endpoint of ['https://example.invalid/mail', 'http://script.google.com/macros/s/test/exec', 'https://script.google.com/macros/s/test/dev']) {
+        env.MAIL_URL = endpoint;
+        expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(503);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM mail_links').get()?.n).toBe(0);
+    env.MAIL_URL = 'https://script.google.com/a/macros/example.edu/s/test/exec';
+    expect((await mail('email', { email: 's@port.ac.uk' })).status).toBe(202);
 });
 it('never forwards the mail secret on a redirect', async () => {
     await setupMail();

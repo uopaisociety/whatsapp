@@ -63,6 +63,13 @@ function fixture(mode = 'remove') {
     return { all, ledger, sock, query, remove, member, parent, general, bot, run, report, node };
 }
 describe('shared confirmed-spam list', () => {
+    it('starts example partners in one-way review without local moderation', () => {
+        const rows = roster(readFileSync('ops/societies.example.json', 'utf8'), '101@g.us', '102@g.us');
+        expect(rows.find(r => r.name === 'ai-society')?.acceptFrom).toEqual([]);
+        expect(rows.find(r => r.name === 'example-partner')).toMatchObject({
+            localModeration: false, acceptFrom: ['ai-society'], policy: 'review',
+        });
+    });
     it('routes an exact shared campaign from a partner through local deletion and both community removals, without sharing the message', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'society-end-to-end-'));
         const text =
