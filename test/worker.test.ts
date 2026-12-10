@@ -38,6 +38,7 @@ beforeEach(() => {
     db = new DatabaseSync(':memory:');
     db.exec(readFileSync('apps/worker/migrations/0001.sql', 'utf8'));
     db.exec(readFileSync('apps/worker/migrations/0002_mail.sql', 'utf8'));
+    db.exec(readFileSync('apps/worker/migrations/0004_admission.sql', 'utf8'));
     env = {
         DB: {
             prepare,
@@ -231,6 +232,44 @@ async function setupMail() {
     env.MAIL_URL = 'https://script.google.com/mock';
     vi.mocked(fetch).mockImplementation(async () => new Response('sent'));
 }
+it('switches policy on existing tabs, waits for both authenticated reset receipts, and invalidates old email tokens',async()=>{
+    await setupMail();
+    const mode=async()=> (await send(new Request('https://worker.test/mode'))).json();
+    expect(await mode()).toEqual({emailOnly:false});
+    const change=(value:string)=>db.prepare('UPDATE admission_control SET mode=? WHERE id=1').run(value);
+    const token='3'.repeat(64);
+    db.prepare('INSERT INTO mail_links(digest,recipient,gateway,issued) VALUES(?,?,?,?)').run(await sign(env.MAIL_KEY!,'token:'+token),'a','b',Date.now()-1000);
+    change('lockdown');change('lockdown');
+    expect(await mode()).toEqual({emailOnly:true});
+    expect((await mail('redeem',{token})).status).toBe(503);
+    const ack=async(scope:string,generation:number,key=env.SERVICE_KEY)=>{
+        const path='/internal/admission-ack',body=JSON.stringify({scope,generation}),time=String(Date.now()),nonce=crypto.randomUUID();
+        return send(new Request('https://worker.test'+path,{method:'POST',body,headers:{'x-time':time,'x-nonce':nonce,'x-signature':await sign(key,canonical('POST',path,time,nonce,body))}}));
+    };
+    expect((await ack('parent',1,'z'.repeat(32))).status).toBe(401);
+    expect((await ack('parent',1)).status).toBe(200);
+    expect((await ack('committee',1)).status).toBe(400);
+    expect((await ack('general',1)).status).toBe(200);
+    expect((await mail('redeem',{token})).status).toBe(410);
+    vi.mocked(fetch).mockResolvedValue(Response.json(valid()));
+    const direct=await join();expect(direct.headers.get('location')).toContain('email_required');
+    change('normal');
+    expect((await ack('general',1)).status).toBe(409);
+    expect(await mode()).toEqual({emailOnly:true});
+    await ack('parent',2);await ack('general',2);expect(await mode()).toEqual({emailOnly:false});
+});
+it('raises capacity only in lockdown, keeping per-mailbox safeguards and a global ceiling',async()=>{
+    await setupMail(); db.exec("UPDATE admission_control SET mode='lockdown'");
+    const seed=db.prepare('INSERT INTO mail_links(digest,recipient,gateway,issued) VALUES(?,?,?,?)');
+    for(let i=0;i<160;i++)seed.run('d'+i,'r'+i,'g',Date.now()-3600000);
+    for(let i=0;i<40;i++)expect((await mail('email',{email:'up'+i+'@port.ac.uk'})).status).toBe(202);
+    expect((await mail('email',{email:'another@port.ac.uk'})).status).toBe(429);
+    db.exec("DELETE FROM mail_links WHERE digest='d0'");
+    expect((await mail('email',{email:'another@port.ac.uk'})).status).toBe(429);
+    db.exec("UPDATE mail_links SET issued=issued-360000");
+    expect((await mail('email',{email:'another@port.ac.uk'})).status).toBe(202);
+    expect((await mail('email',{email:'another@port.ac.uk'})).status).toBe(429);
+});
 it('sends only to allowed addresses and consumes the link exactly once using the latest invite', async () => {
     await setupMail();
     for (const email of [

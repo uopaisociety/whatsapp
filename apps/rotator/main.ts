@@ -15,10 +15,11 @@ import { reviewConfig } from "./review";
 import { moderator } from "./moderation";
 import { openStore } from "./store";
 import { openJoinCounts, readJoinCounts } from "./join-counts";
-import { reconcile } from "./engine";
+import { reconcile, next } from "./engine";
+import { transitionReset } from "./admission";
 import { assertGeneral, tickGeneral } from "./general-invite";
 import { requireCode } from "../shared";
-import { publish, heartbeat, stats } from "./api";
+import { publish, heartbeat, stats, admission, acknowledge } from "./api";
 process.umask(0o077);
 if (existsSync(".env")) process.loadEnvFile(".env");
 const [cmd = "help", target] = process.argv.slice(2);
@@ -232,8 +233,42 @@ async function run() {
         console.warn("Moderation disabled: incomplete review configuration.");
       let sync = 0,
         beat = 0,
-        generalCheck = 0;
+        generalCheck = 0, policyCheck = 0;
       while (!closed) {
+        if (Date.now() >= policyCheck) {
+          policyCheck=Date.now()+30000;
+          try {
+            const p=await admission();
+            if (!Number.isSafeInteger(p.generation) || p.generation<0 ||
+                ![0,1].includes(p.parent_done) || ![0,1].includes(p.general_done)) throw Error('Invalid policy');
+            for(const scope of ['parent','general'] as const) {
+              if(scope==='parent'?p.parent_done:p.general_done) continue;
+              const id=scope==='parent'?jid:general;
+              if(!id) continue;
+              const guard=async()=>{
+                if(scope==='parent'){await check(sock);return;}
+                const meta=await sock.groupMetadata(id); assertGeneral(meta,id,jid,isOwnAdmin(sock,meta));
+              };
+              try {
+                await transitionReset(p.generation,{
+                  previous:()=>store.transition(id),
+                  save:(g,b)=>store.saveTransition(id,g,b),
+                  read:async()=>{await guard();return scope==='parent'?sock.communityInviteCode(id):sock.groupInviteCode(id);},
+                  revoke:async()=>{await guard();return scope==='parent'?sock.communityRevokeInvite(id):sock.groupRevokeInvite(id);},
+                  confirm:async(code)=>{
+                    const now=Date.now(),due=next(now);
+                    if(scope==='parent'){
+                      await publish({status:'active',code,changed:now});
+                      store.save(jid,{code,changed:now,phase:'ready',due});
+                      sync=Math.min(due,now+900000);
+                    }else{store.saveGeneralDue(id,due);generalCheck=due;}
+                    await acknowledge(scope,p.generation);
+                  }
+                });
+              }catch{console.warn('Admission reset still pending:',scope);}
+            }
+          }catch{console.warn('Admission policy unavailable');}
+        }
         try {
           const now = Date.now();
           const last = store.load(jid);

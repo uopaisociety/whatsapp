@@ -1,6 +1,6 @@
 import { canonical, sign, type Update } from '../shared';
 let previous = 0;
-async function request(method: string, path: string, data?: Update) {
+async function request(method: string, path: string, data?: object) {
     const base = new URL(process.env.WORKER_URL || '');
     if (
         base.protocol !== 'https:' ||
@@ -37,3 +37,5 @@ export const publish = async (s: Update) => {
 };
 export const heartbeat = () => request('POST', '/internal/heartbeat');
 export const stats = () => request('GET', '/internal/stats');
+export const admission = () => request('GET','/internal/admission') as Promise<{generation:number,parent_done:number,general_done:number}>;
+export const acknowledge = (scope:'parent'|'general',generation:number) => request('POST','/internal/admission-ack',{scope,generation});

@@ -13,6 +13,11 @@ export interface Env {
     DISCORD_WEBHOOK?: string;
 }
 type State = {
+    mode: 'normal'|'lockdown';
+    generation: number;
+    changed_ms: number;
+    parent_done: number;
+    general_done: number;
     status: string;
     code: string | null;
     changed: number;
@@ -27,13 +32,14 @@ const headers = {
 };
 const reply = (status: number, value: unknown = {}) => Response.json(value, { status, headers });
 const state = (env: Env) =>
-    env.DB.prepare('SELECT * FROM current_invite WHERE id=1').first<State>();
+    env.DB.prepare('SELECT i.*,a.mode,a.generation,a.changed_ms,a.parent_done,a.general_done FROM current_invite i JOIN admission_control a ON a.id=i.id WHERE i.id=1').first<State>();
+const settled = (s:State) => s.parent_done===1 && s.general_done===1;
 const stale = (s: State) =>
     s.status !== 'active' || !validCode(s.code) || Date.now() - s.changed > day + 1800000;
 function back(env: Env, reason: string) {
     return new Response(null, {
         status: 303,
-        headers: { ...headers, location: 'https://' + env.HOST + '/join/?error=' + reason },
+        headers: { ...headers, location: 'https://' + env.HOST + '/join/whatsapp/?error=' + reason },
     });
 }
 async function metric(env: Env, event: string) {
@@ -112,6 +118,7 @@ async function join(r: Request, env: Env, ctx: ExecutionContext) {
         return fail('busy', 429);
     }
     const s = await state(env);
+    if (s && (s.mode==='lockdown' || !settled(s))) return fail('email_required',403);
     if (!s || stale(s)) {
         track('unavailable');
         return fail('offline', 503);
@@ -152,10 +159,11 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     if (redeem) {
         const token = form.get('token') || '';
         if (!/^[0-9a-f]{64}$/.test(token)) return result(410);
+        if (!settled(current)) return result(503);
         const used = await env.DB.prepare(
-            'UPDATE mail_links SET used=1 WHERE digest=? AND used=0 AND issued>?',
+            'UPDATE mail_links SET used=1 WHERE digest=? AND used=0 AND issued>? AND issued>(SELECT changed_ms FROM admission_control WHERE id=1) AND EXISTS(SELECT 1 FROM admission_control WHERE id=1 AND generation=? AND parent_done=1 AND general_done=1)',
         )
-            .bind(await sign(key, 'token:' + token), now - 900000)
+            .bind(await sign(key, 'token:' + token), now - 900000,current.generation)
             .run();
         if (!used.meta.changes) return result(410);
         return result(200, { url: 'https://chat.whatsapp.com/' + current.code });
@@ -174,16 +182,17 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
     const recipient = await sign(key, 'mail:' + to);
     const gateway = await sign(key, 'gateway:' + ip);
     const digest = await sign(key, 'token:' + token);
+    const elevated = current.mode==='lockdown';
     // Reserve before sending. One statement keeps simultaneous requests within budget.
     const reservation = await env.DB.prepare(
         'INSERT INTO mail_links(digest,recipient,gateway,issued) SELECT ?,?,?,? WHERE ' +
             'NOT EXISTS(SELECT 1 FROM mail_links WHERE recipient=? AND issued>?-60000) AND ' +
             '(SELECT count(*) FROM mail_links WHERE recipient=? AND issued>?-3600000)<2 AND ' +
             '(SELECT count(*) FROM mail_links WHERE gateway=? AND issued>?-600000)<100 AND ' +
-            '(SELECT count(*) FROM mail_links WHERE issued>?-86400000)<50 AND ' +
+            '(SELECT count(*) FROM mail_links WHERE issued>?-86400000)<? AND ' +
             // A burst ends at its last accepted request. Rejections cannot extend the pause.
-            'NOT EXISTS (SELECT 1 FROM mail_links last WHERE last.issued>?-900000 AND ' +
-            '(SELECT count(*) FROM mail_links prior WHERE prior.issued BETWEEN last.issued-120000 AND last.issued)>=10)',
+            'NOT EXISTS (SELECT 1 FROM mail_links last WHERE last.issued>? AND ' +
+            '(SELECT count(*) FROM mail_links prior WHERE prior.issued BETWEEN last.issued-120000 AND last.issued)>=?)',
     )
         .bind(
             digest,
@@ -197,7 +206,9 @@ async function emailFallback(r: Request, env: Env, redeem: boolean) {
             gateway,
             now,
             now,
-            now,
+            elevated ? 200 : 50,
+            now-(elevated ? 300000 : 900000),
+            elevated ? 40 : 10,
         )
         .run();
     if (!reservation.meta.changes) return result(429);
@@ -270,6 +281,14 @@ async function internal(r: Request, env: Env, path: string) {
         .bind(nonce, +stamp)
         .run();
     if (!receipt.meta.changes) return reply(409);
+    if (path==='/internal/admission') return reply(200,await env.DB.prepare('SELECT generation,parent_done,general_done FROM admission_control WHERE id=1').first());
+    if (path==='/internal/admission-ack') {
+        const a=JSON.parse(body||'null');
+        if (!a || !Number.isSafeInteger(a.generation) || a.generation<1 || !['parent','general'].includes(a.scope)) return reply(400);
+        const column=a.scope==='parent'?'parent_done':'general_done';
+        const saved=await env.DB.prepare('UPDATE admission_control SET '+column+'=1 WHERE id=1 AND generation=?').bind(a.generation).run();
+        return reply(saved.meta.changes?200:409);
+    }
     if (checkMail) {
         const ready =
             !!env.MAIL_URL &&
@@ -350,6 +369,11 @@ export default {
     async fetch(r: Request, env: Env, ctx: ExecutionContext) {
         const path = new URL(r.url).pathname;
         try {
+            if (r.method==='GET' && path==='/mode') {
+                const row=await env.DB.prepare('SELECT mode,parent_done,general_done FROM admission_control WHERE id=1').first<State>();
+                if(!row) return reply(503);
+                return Response.json({emailOnly:row.mode==='lockdown'||!settled(row)}, {headers:{...headers,'access-control-allow-origin':'https://'+env.HOST}});
+            }
             if (r.method === 'POST' && (path === '/email' || path === '/redeem'))
                 return await emailFallback(r, env, path === '/redeem');
             if (path === '/join' && r.method === 'POST') return await join(r, env, ctx);
@@ -361,6 +385,8 @@ export default {
                 [
                     'PUT /internal/invite',
                     'POST /internal/heartbeat',
+                    'GET /internal/admission',
+                    'POST /internal/admission-ack',
                     'GET /internal/stats',
                     'GET /internal/mail-check',
                 ].includes(r.method + ' ' + path)

@@ -59,6 +59,8 @@ export function openStore(dir: string) {
         load: (jid: string) => get<Snapshot>('invite:' + jid),
         save: (jid: string, s: Snapshot) => put('invite:' + jid, s),
         generalDue: (jid: string) => get<number>('general-invite-due:' + jid),
+        transition: (jid:string) => get<{generation:number,before:string}>('admission:'+jid),
+        saveTransition: (jid:string,generation:number,before:string) => put('admission:'+jid,{generation,before}),
         saveGeneralDue: (jid: string, due: number) => put('general-invite-due:' + jid, due),
         close: () => db.close(),
     };
