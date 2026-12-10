@@ -14,6 +14,7 @@ import pino from "pino";
 import { reviewConfig } from "./review";
 import { moderator } from "./moderation";
 import { openStore } from "./store";
+import { openJoinCounts, readJoinCounts } from "./join-counts";
 import { reconcile } from "./engine";
 import { assertGeneral, tickGeneral } from "./general-invite";
 import { requireCode } from "../shared";
@@ -54,6 +55,10 @@ async function check(sock: WASocket) {
   return meta;
 }
 async function run() {
+  if (cmd === "join-counts") {
+    console.log(JSON.stringify(readJoinCounts(resolve(dir,"join-counts.sqlite")), null, 2));
+    return;
+  }
   if (cmd === "stats") {
     console.log(await stats());
     return;
@@ -88,6 +93,13 @@ async function run() {
     return;
   }
   const general = process.env.SPAM_DELETE_GENERAL_JID;
+  let counts: ReturnType<typeof openJoinCounts> | undefined;
+  if (daemon && general && process.env.ENABLE_JOIN_COUNTS === "1") {
+    try {
+      counts = openJoinCounts(resolve(dir,"join-counts.sqlite"), jid, general);
+      setInterval(() => { try { counts?.sweep(); } catch { console.warn("Join count cleanup unavailable"); } }, 300000).unref();
+    } catch { console.warn("Anonymous join counts unavailable"); }
+  }
   const resetGeneral =
     daemon && process.env.ENABLE_GENERAL_INVITE_RESET === "1";
   if (
@@ -192,6 +204,12 @@ async function run() {
           );
         }
         process.exit(0);
+      }
+      if (counts) {
+        sock.ev.on("messages.upsert", batch => {
+          try { counts.observe(batch); } catch { console.warn("Anonymous join count unavailable"); }
+        });
+        console.info("Anonymous join counts enabled for Community and General.");
       }
       if (general && queue) {
         sock.ev.on(
