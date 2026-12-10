@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "societies": [
+    {"name":"ai-society","community":"101@g.us","general":"102@g.us","localModeration":true,"acceptFrom":["example-partner"],"policy":"remove"},
+    {"name":"example-partner","community":"201@g.us","general":"202@g.us","localModeration":true,"acceptFrom":["ai-society"],"policy":"review","exempt":[]}
+  ]
+}

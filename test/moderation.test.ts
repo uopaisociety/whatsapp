@@ -2,7 +2,7 @@ import { it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { type WASocket, type WAMessage, type BinaryNode } from 'baileys';
 import { type Print, fingerprint, parseCampaigns } from '../apps/rotator/campaigns';
-import { moderator, registered } from '../apps/rotator/moderation';
+import { moderator, registered, type ConfirmedIncident } from '../apps/rotator/moderation';
 const parent = '123@g.us',
     general = '456@g.us',
     sender = '111@lid',
@@ -11,7 +11,7 @@ const path = 'chat.whatsapp.com/ExampleInvite123456789';
 const url = 'https://' + path;
 const hashes = new Set([createHash('sha256').update(path).digest('hex')]);
 const now = Math.floor(Date.now() / 1000);
-function fixture(age = 3600, seeds: Print[] = []) {
+function fixture(age = 3600, seeds: Print[] = [], confirmed?: (e:ConfirmedIncident)=>Promise<void>,partner=false) {
     const node = (
         tag: string,
         attrs: Record<string, string> = {},
@@ -44,6 +44,7 @@ function fixture(age = 3600, seeds: Print[] = []) {
         hashes,
         now - 60,
         seeds,
+        confirmed,partner,
     );
     const message: WAMessage = {
         key: { id: 'message1', remoteJid: general, participant: sender, fromMe: false },
@@ -66,6 +67,23 @@ it('checks only exact destinations and preserves the case of invite codes', () =
         'https://wa.me/1234',
     ])
         expect(registered(text, hashes)).toBe(false);
+});
+it('lists only obvious spam after the source removal and receipt; partner ignores commentary',async()=>{
+    const notify=vi.fn(async()=>{});
+    const f=fixture(3600,[],notify);
+    f.message.message={conversation:url}; f.profile.attrs.phone_number='333@s.whatsapp.net'; await f.run();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({phone:'333@s.whatsapp.net',reason:'registered-link'}));
+    expect(f.remove.mock.invocationCallOrder[0]).toBeLessThan(notify.mock.invocationCallOrder[0]);
+    const uncertain=fixture(3600,[],notify);
+    uncertain.message.message={conversation:url};uncertain.profile.attrs.phone_number='333@s.whatsapp.net';
+    uncertain.remove.mockResolvedValueOnce([{status:'403',jid:sender}]);await uncertain.run();expect(notify).toHaveBeenCalledTimes(1);
+    const partner=fixture(3600,[],notify,true);partner.message.message={conversation:'Warning! Avoid '+url};
+    await partner.run();expect(partner.remove).not.toHaveBeenCalled();
+    const unknown=fixture(3600,[],notify);unknown.message.message={conversation:url};
+    await unknown.run();expect(notify).toHaveBeenCalledTimes(1);
+    const old=fixture(100*86400,[],notify,true);old.profile.attrs.phone_number='333@s.whatsapp.net';
+    old.message.message={conversation:url};await old.run();
+    expect(old.remove).toHaveBeenCalledOnce();expect(notify).toHaveBeenCalledTimes(2);
 });
 it('requests only one deletion for the specific key even with repeated notifications', async () => {
     const f = fixture();

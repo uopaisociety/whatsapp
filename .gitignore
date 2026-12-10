@@ -23,6 +23,7 @@ service.env
 *.ppk
 creds.json
 campaigns.json
+societies.private.json
 .clasprc.json
 *.sqlite-*
 *.db-*

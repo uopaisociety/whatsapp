@@ -1,5 +1,7 @@
 import { parseCampaigns } from "./campaigns";
 import { openOutbox } from "./outbox";
+import { networkConfig, prepareNetwork } from "./society-network";
+import { openLedger } from "./society-ledger";
 import {
   makeWASocket,
   DisconnectReason,
@@ -56,6 +58,35 @@ async function check(sock: WASocket) {
   return meta;
 }
 async function run() {
+  if (cmd === 'check-roster') {
+    const path=process.env.SOCIETY_ROSTER;
+    if(!path){console.log('AI Society only. No partner roster configured.');return;}
+    const config=networkConfig(path,jid,process.env.SPAM_DELETE_GENERAL_JID||'');
+    console.log(JSON.stringify(config.map(({name,localModeration,policy,acceptFrom})=>({name,localModeration,policy,acceptFrom})),null,2));return;
+  }
+  if (cmd==='society-report'||cmd==='society-list'||cmd==='society-withdraw'||cmd==='society-add') {
+    const id=process.argv[4],path=resolve(dir,'society-cases.sqlite');
+    if(!target||!/^[a-z][a-z0-9-]{0,39}$/.test(target)||!existsSync(path)) throw Error('Missing ledger or society');
+    const ledger=openLedger(path);
+    try {
+      if(cmd==='society-report') console.log(JSON.stringify({local:ledger.origins(target),incoming:ledger.report(target)},null,2));
+      else if(cmd==='society-list') console.log(JSON.stringify(ledger.list(target),null,2));
+      else if(cmd==='society-add') {
+        if(!id||!/^[a-f0-9]{16}$/.test(id)||process.stdin.isTTY) throw Error('Provide a private incident reference and phone via stdin');
+        const config=networkConfig(process.env.SOCIETY_ROSTER,jid,process.env.SPAM_DELETE_GENERAL_JID||'');
+        if(!config.some(s=>s.name===target&&s.localModeration))throw Error('Unknown source');
+        const phone=readFileSync(0,'utf8').trim();
+        if(!/^\+[1-9]\d{6,14}$/.test(phone))throw Error('Expected one international number');
+        console.log(ledger.register(target,id,phone.slice(1)+'@s.whatsapp.net',Math.floor(Date.now()/1000),'committee-confirmed')?'Recorded confirmed case.':'Already listed or incident reference already used.');
+      }else {
+        if(!id||!/^[a-f0-9]{16}$/.test(id)) throw Error('Invalid incident');
+        if(!ledger.withdraw(target,id)) throw Error('Unknown incident');
+        console.log('Case withdrawn. Check affected committee reports for any removals needing follow-up.');
+        console.log(JSON.stringify(ledger.affected(target,id),null,2));
+      }
+    }finally{ledger.close();}
+    return;
+  }
   if (cmd === "join-counts") {
     console.log(JSON.stringify(readJoinCounts(resolve(dir,"join-counts.sqlite")), null, 2));
     return;
@@ -116,6 +147,14 @@ async function run() {
     ? parseCampaigns(readFileSync(resolve(dir, "campaigns.json"), "utf8"))
     : [];
   if (queue) setInterval(() => void queue.drain(), 1000).unref();
+  let network: ReturnType<typeof prepareNetwork> | undefined;
+  if(daemon && queue && general) {
+    try {
+      const config=networkConfig(process.env.SOCIETY_ROSTER,jid,general);
+      network=prepareNetwork(config,dir,seeds,queue.review);
+      console.info('Confirmed-spam list ready. Enrolled communities:',config.length);
+    } catch { console.warn('Society list unavailable. Check private roster and storage.'); }
+  }
   let force = false;
   if (daemon)
     process.on("SIGUSR2", () => {
@@ -212,7 +251,9 @@ async function run() {
         });
         console.info("Anonymous join counts enabled for Community and General.");
       }
+      const partners=network?.(sock,()=>!closed);
       if (general && queue) {
+        if(partners) sock.ev.on('messages.upsert',partners.partner);
         sock.ev.on(
           "messages.upsert",
           moderator(
@@ -223,6 +264,7 @@ async function run() {
             undefined,
             undefined,
             seeds,
+            partners?.home,
           ),
         );
         console.info(
@@ -234,7 +276,9 @@ async function run() {
       let sync = 0,
         beat = 0,
         generalCheck = 0, policyCheck = 0;
+      let nextCases=0;
       while (!closed) {
+        if(partners && Date.now()>=nextCases){nextCases=Date.now()+60000;void partners.drain();}
         if (Date.now() >= policyCheck) {
           policyCheck=Date.now()+30000;
           try {

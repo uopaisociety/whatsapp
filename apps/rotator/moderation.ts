@@ -1,4 +1,4 @@
-import { classify, type Print } from './campaigns';
+import { classify, fingerprint, type Print } from './campaigns';
 import type { Review, Action } from './review';
 import { createHash } from 'node:crypto';
 import {
@@ -34,8 +34,10 @@ export function registered(text: string, hashes: ReadonlySet<string> = registry)
     return !!destination(text, hashes);
 }
 const windowSeconds = 14 * 86400;
-type Socket = Pick<WASocket, 'user' | 'query' | 'sendMessage' | 'communityParticipantsUpdate'>;
-async function metadata(sock: Socket, id: string) {
+export type ModerationSocket = Pick<WASocket, 'user' | 'query' | 'sendMessage' | 'communityParticipantsUpdate'>;
+export type SpamReason = 'exact-campaign'|'registered-link';
+export type ConfirmedIncident = { id:string; sent:number; phone:string; reason:SpamReason };
+export async function metadata(sock: ModerationSocket, id: string) {
     // Baileys groupMetadata drops join_time. Only inspect it for a registry hit.
     const response = await sock.query({
         tag: 'iq',
@@ -46,7 +48,7 @@ async function metadata(sock: Socket, id: string) {
     if (!group || ![id, id.split('@')[0]].includes(group.attrs.id)) return;
     return group;
 }
-function unixSeconds(raw: string) {
+export function unixSeconds(raw: string) {
     if (!/^\d{10}(?:\d{3})?$/.test(raw)) return NaN;
     return raw.length === 13 ? Math.floor(Number(raw) / 1000) : Number(raw);
 }
@@ -62,13 +64,15 @@ function body(m: WAMessage) {
     );
 }
 export function moderator(
-    sock: Socket,
+    sock: ModerationSocket,
     parent: string,
     general: string,
     review: Review,
     hashes: ReadonlySet<string> = registry,
     enabledAt = Math.floor(Date.now() / 1000),
     seeds: Print[] = [],
+    confirmed?: (incident:ConfirmedIncident)=>Promise<void>,
+    partner = false,
 ) {
     const seen = new Set<string>();
     return async function handle({
@@ -116,6 +120,10 @@ export function moderator(
                 const matched = destination(text, hashes);
                 const hit = matched ? undefined : classify(text, review.approved, seeds);
                 if (!matched && !hit) continue;
+                const digest = hit?.kind==='exact' ? hit.print.digest : matched && (partner||confirmed) ? fingerprint(text)?.digest : undefined;
+                const bare = matched && !/\s/u.test(text.trim()) && text.trim().replace(/^https?:\/\//i,'').split(/[?#]/,1)[0].replace(/\/$/,'').toLowerCase()===matched.toLowerCase();
+                const reason:SpamReason|undefined = digest && (seeds.some(s=>s.digest===digest)||review.approved?.has(digest)) ? 'exact-campaign' : bare ? 'registered-link' : undefined;
+                if (partner && !reason) continue;
                 seen.add(key.id);
                 if (seen.size > 512) seen.delete(seen.values().next().value!);
                 const own = [sock.user?.id, sock.user?.lid]
@@ -175,8 +183,7 @@ export function moderator(
                 if (
                     !Number.isFinite(joined) ||
                     sent < joined ||
-                    sent - joined >= windowSeconds ||
-                    now - joined >= windowSeconds
+                    (!partner && (sent - joined >= windowSeconds || now - joined >= windowSeconds))
                 )
                     continue;
                 const id = createHash('sha256')
@@ -218,11 +225,12 @@ export function moderator(
                     deletion: 'Deletion unconfirmed',
                     removal: 'Skipped',
                 };
+                let verifiedPhone: string | undefined;
                 try {
                     if (
                         profile.type ||
                         user.type ||
-                        Math.floor(Date.now() / 1000) - joined >= windowSeconds
+                        (!partner && Math.floor(Date.now() / 1000) - joined >= windowSeconds)
                     )
                         throw Error('No longer eligible');
                     const elapsed = Math.round(performance.now() - received);
@@ -252,7 +260,7 @@ export function moderator(
                         ![live, latest].every((g) =>
                             ['admin', 'superadmin'].includes(member(g, own)?.type || ''),
                         ) ||
-                        Math.floor(Date.now() / 1000) - joined >= windowSeconds
+                        (!partner && Math.floor(Date.now() / 1000) - joined >= windowSeconds)
                     )
                         throw Error('Membership changed');
 
@@ -269,13 +277,21 @@ export function moderator(
                                 r.jid &&
                                 communityIds.includes(jidNormalizedUser(r.jid)),
                         )
-                    )
+                    ) {
                         outcome.removal = 'Removed';
+                        // Cross-society matching requires the same unambiguous phone identity
+                        // on both fresh source membership records. Never trust a message alias alone.
+                        const phones = (a: typeof user) => [...new Set(aliases(a).filter(x=>/^\d+@s\.whatsapp\.net$/.test(x)))];
+                        const ca=phones(person), ga=phones(participant);
+                        if (ca.length===1 && ga.length===1 && ca[0]===ga[0] && phone===ca[0]) verifiedPhone=ca[0];
+                    }
                 } catch {
                     console.warn('Moderation action incomplete', id);
                 }
                 try {
                     await review.update(outcome);
+                    if (confirmed && verifiedPhone && reason && outcome.removal==='Removed')
+                        await confirmed({id,sent,phone:verifiedPhone,reason});
                 } catch {
                     console.warn('Review update failed', id);
                 }
